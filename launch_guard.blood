@@ -1,0 +1,55 @@
+/// Runs before the window opens. The UI library has test switches: arguments and variables that
+/// draw into a file or press keys by themselves. Another program of the same user could use them
+/// to control an app that has administrator rights, so they must never reach the library.
+namespace wincare
+
+pub extern service WinStart {
+    fn set_variable(@ptr name: [u16], @ptr value: Option<[u16]>) -> i32 = "SetEnvironmentVariableW"
+    fn message(window: u64, @ptr text: [u16], @ptr title: [u16], kind: u32) -> i32 = "MessageBoxW"
+}
+
+/// Every variable that the UI library reads on Windows. It reads them when the window opens, so
+/// they can be removed before that.
+pub const UI_VARIABLES: [str; 5] = [
+    "BLOOD_UI_HEADLESS_SCRIPT", "BLOOD_UI_PREFER_WARP", "BLOOD_UI_FORCE_WARP", "BLOOD_UI_CLEARTYPE", "BLOOD_UI_D3D12_DEBUG",
+]
+
+/// Zero-terminated UTF-16. Only for the fixed ASCII texts of this app.
+fn wide(text: str) -> Vec<u16> {
+    let out: Vec<u16> = []
+    for i in 0..text.len() { out.push(text.byte(i).to_u16()) }
+    out.push(0u16)
+    out
+}
+
+/// Why the app must not start, or "" when it may. The Blood runtime reads its own variables
+/// before main, where it is too late to remove them. So any other BLOOD_ variable is refused.
+pub fn start_problem(has_arguments: bool, names: [str]) -> str {
+    if has_arguments {
+        return "WinCare was started with extra instructions (command line arguments). It accepts none, because another program could use them to control it. Nothing was done. Start WinCare from its own icon."
+    }
+    for name in names {
+        let upper = std.text.ascii_upper_str(name)
+        let removed = false
+        for known in UI_VARIABLES { if upper == known { removed = true } }
+        if upper.starts_with("BLOOD_") && !removed {
+            return "A test variable for the Blood language is set in Windows (its name starts with BLOOD_). It can change how WinCare works, so WinCare did not start. Remove it under Environment Variables in Windows, then start WinCare again."
+        }
+    }
+    ""
+}
+
+pub fn remove_ui_variables() needs { WinStart } {
+    for name in UI_VARIABLES { let _ = WinStart.set_variable(wide(name), .None) }
+}
+
+/// Checks how the app was started. Says false, after a message, when it must not go on.
+pub fn start_is_safe() -> bool needs { std.sys.Env, WinStart } {
+    remove_ui_variables()
+    let names: Vec<str> = []
+    for entry in std.sys.Env.vars() { names.push(entry.0.clone()) }
+    let problem = start_problem(std.sys.Env.arg_bytes(0) is .Some(_), names)
+    if problem.is_empty() { return true }
+    let _ = WinStart.message(0, wide(problem), wide("WinCare"), 48) // 48: warning sign and OK button
+    false
+}

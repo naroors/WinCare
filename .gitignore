@@ -8,3 +8,4 @@
 *.obj
 /wincare
 dist/
+engine_embed.blood

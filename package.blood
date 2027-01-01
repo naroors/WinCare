@@ -1,7 +1,9 @@
 Package {
     name: "wincare"
-    version: "0.1.0"
+    version: "0.2.0"
     entry: "wincare.main"
+    ffi: Ffi { symbols: ["GetSystemDirectoryW", "SetEnvironmentVariableW", "MessageBoxW", "RegOpenKeyExW", "RegQueryValueExW", "RegCloseKey"], windows: Link { libs: ["advapi32"] } }
+    windows: Windows { product: "WinCare", description: "WinCare" }
     deps: [
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] },
         Dep { name: "ui.app", source: .Blood, allow_ffi: true },

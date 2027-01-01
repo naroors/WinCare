@@ -1,0 +1,199 @@
+/// Starts the engine and reads its answers. The engine text is inside the exe (engine_embed.blood,
+/// made by build.ps1) and goes to PowerShell through a pipe, so no script file is ever run from disk.
+namespace wincare
+
+pub extern service WinDir { fn sysdir(mut buf: [u16]) -> u32 = "GetSystemDirectoryW" }
+
+/// Read-only Windows registry access, used before the engine starts to check the per-user
+/// .NET Framework settings of the account. The NULL pointer arguments of RegQueryValueExW cross
+/// as a 64-bit zero, which is how a C null pointer is passed on this platform.
+pub extern service Reg {
+    fn open(root: u64, @ptr sub: [u16], options: u32, access: u32, @ptr mut out: [u64]) -> i32 = "RegOpenKeyExW"
+    fn value(key: u64, @ptr name: [u16], reserved: u64, kind: u64, data: u64, size: u64) -> i32 = "RegQueryValueExW"
+    fn close(key: u64) -> i32 = "RegCloseKey"
+}
+
+// HKEY_CURRENT_USER is 0x80000001 widened to a pointer, so its high half is all ones on 64-bit.
+priv const HKCU: u64 = 0xFFFFFFFF80000001u64
+priv const KEY_QUERY_VALUE: u32 = 1u32
+
+/// Per-user .NET Framework value names that make the elevated PowerShell's CLR load code from a
+/// folder a normal user can write: AssemblyPath and AssemblyPath2 move the base the CLR probes for
+/// managed assemblies. The elevated powershell.exe is a .NET Framework 4 host, and these are read
+/// from HKCU\Software\Microsoft\.NETFramework at start. An environment value does not reliably
+/// override them (an empty value counts as unset, a non-empty one only moves the path elsewhere),
+/// so the launcher refuses to start when the account's key carries one.
+///
+/// The CLR also reads JitName, GCName, AltJit and AltJitName from the same key, but each resolves a
+/// bare file name inside the Framework64 folder, which only an administrator can write; a normal
+/// user who sets the registry value cannot place the DLL, so those are not a way in from HKCU and
+/// are not blocked here. The profiler (COR_ENABLE_PROFILING / COR_PROFILER / COR_PROFILER_PATH) is
+/// stopped by the child environment below instead.
+pub const CLR_CODE_VALUES: [str; 2] = ["AssemblyPath", "AssemblyPath2"]
+
+/// Whether `name` is one of the settings the launcher refuses to start with (case-insensitive).
+pub fn is_clr_code_value(name: str) -> bool {
+    let up = std.text.ascii_upper_str(name)
+    for v in CLR_CODE_VALUES { if up == std.text.ascii_upper_str(v) { return true } }
+    false
+}
+
+/// Zero-terminated UTF-16 of an ASCII string, for the registry calls.
+priv fn wz(text: str) -> Vec<u16> {
+    let out: Vec<u16> = []
+    for i in 0..text.len() { out.push(text.byte(i).to_u16()) }
+    out.push(0u16)
+    out
+}
+
+/// Whether any CLR_CODE_VALUES value exists directly under `root`\`subkey`. A missing key means no.
+pub fn clr_values_under(root: u64, subkey: str) -> bool needs { Reg } {
+    let key: [u64; 1] = [0u64]
+    if Reg.open(root, wz(subkey), 0u32, KEY_QUERY_VALUE, mut key) != 0 { return false }
+    let found = false
+    for name in CLR_CODE_VALUES {
+        if Reg.value(key[0], wz(name), 0u64, 0u64, 0u64, 0u64) == 0 { found = true }
+    }
+    let _ = Reg.close(key[0])
+    found
+}
+
+/// Whether the account's per-user CLR settings include one that could load code into the elevated
+/// PowerShell. Checked before the engine starts.
+pub fn clr_setting_present() -> bool needs { Reg } {
+    clr_values_under(HKCU, "Software\\Microsoft\\.NETFramework")
+}
+
+/// The child's environment. Besides the fixed system paths it sets COR_ENABLE_PROFILING=0, which
+/// ends the CLR's profiler lookup before the registry, so a per-user COR_PROFILER cannot load a DLL
+/// into the elevated PowerShell.
+pub fn child_env(windows: str, drive: str, sys: str) -> Vec<str> {
+    [
+        "SystemRoot=$windows", "windir=$windows", "SystemDrive=$drive", "PATH=$sys",
+        "PSModulePath=$sys\\WindowsPowerShell\\v1.0\\Modules", "PSModuleAnalysisCachePath=NUL",
+        "COR_ENABLE_PROFILING=0",
+    ]
+}
+
+priv const BOOT: str = "& ([ScriptBlock]::Create([Console]::In.ReadToEnd())) "
+priv const MAX_PENDING: u64 = 1048576 // bytes of one unfinished answer
+
+/// The Windows system folder, asked from Windows itself. Environment variables can be changed
+/// by a normal user, so they are not used.
+pub fn system_dir() -> str needs { WinDir } {
+    let buf: [u16; 260] = [0u16; 260]
+    let n = WinDir.sysdir(mut buf).to_u64()
+    let out: str = ""
+    if n < 3 || n >= 260 { return out }
+    for i in 0..n {
+        if buf[i] < 32u16 || buf[i] > 126u16 { return "" }
+        out.push_byte(buf[i].to_u8())
+    }
+    out
+}
+
+/// The engine's arguments. `ids` holds only IDs from ITEMS and checked hashes.
+pub fn engine_args(act: Act) -> str {
+    match act {
+        .Scan => "-Command scan"
+        .Clean { ids, permanent } => if permanent { "-Command clean -Permanent -Ids '$ids'" } else { "-Command clean -Ids '$ids'" }
+        .Undo { ids } => "-Command undo -Ids '$ids'"
+        .None | .Poll => ""
+    }
+}
+
+/// Starts PowerShell with an empty environment and returns a handle, or 0 when it did not start.
+/// The child is not tied to this process: if the window closes, work that runs is not cut off.
+fn start_child(args: str) -> u64 needs { std.sys.Process, WinDir } {
+    let sys = system_dir()
+    if sys.is_empty() { return 0 }
+    let cut = sys.find_from("\\", 3) ?? sys.len()
+    let windows = sys[0..cut].clone()
+    let drive = sys[0..2].clone()
+    let cmd = std.sys.command("$sys\\WindowsPowerShell\\v1.0\\powershell.exe")
+    for a in ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", "$BOOT$args"] { std.sys.arg(mut cmd, a.clone()) }
+    std.sys.in_dir(mut cmd, sys)
+    cmd.env = .Some(child_env(windows, drive, sys))
+    let options = std.sys.SpawnOptions {
+        stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: false, reset_sigpipe: true, detached: false,
+    }
+    try {
+        let child = std.sys.spawn_io(cmd, options)?
+        let sent = try { child.write_all(ENGINE)?; true } catch { std.sys.IoError { .. } => false }
+        child.close_stdin()
+        if !sent { child.abort(); return 0 }
+        match std.hot.try_box_new<std.sys.IoChild>(move child) {
+            .Ok { value } => value
+            .Err { error } => { error.abort(); 0 }
+        }
+    } catch { std.sys.IoError { .. } => 0 }
+}
+
+priv const MORE: u8 = 0
+priv const WAIT: u8 = 1
+priv const ENDED: u8 = 2
+
+fn read_child(h: u64, mut into: std.bytes.Bytes) -> u8 {
+    let got = std.hot.try_with_box_mut<std.sys.IoChild, u8>(h, |mut c| {
+        try { if c.read_stdout_within(mut into, 0)? == 0 { ENDED } else { MORE } } catch {
+            std.sys.IoError { kind, .. } => if kind is .TimedOut { WAIT } else { ENDED }
+        }
+    })
+    got ?? ENDED
+}
+
+fn release_child(h: u64) needs { std.sys.Process } {
+    let taken = std.hot.try_box_into_inner<std.sys.IoChild>(h)
+    match move taken {
+        .None => ()
+        .Some(c) => match move c.detach() {
+            .Ok { value: _ } => ()
+            .Err { error } => {
+                let std.sys.IoDetachError { child: left, error: _ } = move error
+                left.abort()
+            }
+        }
+    }
+}
+
+/// Does the outside part of a message: starts the engine, or reads what it has written so far.
+pub fn perform(mut s: State, act: Act, mut cmds: ui.Cmds<Msg>) needs { std.sys.Process, WinDir, Reg } {
+    match act {
+        .None => return
+        .Poll => {
+            if !s.busy { return }
+            let status = MORE
+            for _i in 0..64 {
+                status = read_child(s.child, mut s.pending)
+                if status != MORE { break }
+            }
+            let got = take_lines(mut s)
+            if status == ENDED || s.pending.len() > MAX_PENDING {
+                release_child(s.child)
+                finish(mut s)
+                return
+            }
+            s.quiet = if got { 0 } else { s.quiet + 1 }
+            if s.quiet >= MAX_QUIET {
+                release_child(s.child)
+                s.problem = "The engine gave no answer for a very long time. Work can still be running, so restart the PC only when the disk is quiet."
+                finish(mut s)
+                return
+            }
+        }
+        _ => {
+            if clr_setting_present() {
+                s.problem = "Windows is set up in a way that could let another program run code inside WinCare while it has administrator rights (a .NET Framework AssemblyPath value for your account). For your safety nothing was done. Remove AssemblyPath and AssemblyPath2 under HKEY_CURRENT_USER\\Software\\Microsoft\\.NETFramework, then open WinCare again."
+                finish(mut s)
+                return
+            }
+            s.child = start_child(engine_args(act))
+            if s.child == 0 {
+                s.problem = "Windows PowerShell did not start, so nothing was done."
+                finish(mut s)
+                return
+            }
+        }
+    }
+    cmds.after(std.time.millis(POLL_MS), .Poll)
+}

@@ -1,3 +1,2 @@
 @echo off
-cd /d "%~dp0"
-start "" wincare.exe
+start "" "%~dp0wincare.exe"

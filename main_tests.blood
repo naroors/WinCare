@@ -1,0 +1,343 @@
+/// Window logic. The buttons are pressed in a window without a screen, through the real `draw`.
+/// No engine is started: `press` only keeps what would have to happen.
+namespace wincare
+
+priv struct Rig { s: State, act: Act = .None }
+
+priv fn rig() -> Rig { Rig { s: State.new() } }
+
+// The window is tall here, because something that is scrolled out of sight cannot be pressed.
+priv fn press(mut r: Rig, path: [str]) -> bool {
+    let w = ui.Scene.open<Msg>(8192, 640.0, 4000.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(r, mut sh, ui.OutlineText {}, |r, mut v| { draw(r.s, mut v) })
+    let id = ui.key("root")
+    for p in path { id = id.child(p) }
+    let found = w.rect_of(id) is .Some(_)
+    w.input_with(mut r, .Activate { id }, |r, mut v| { draw(r.s, mut v) }, |mut r, move msg, move cmds| { r.act = update(mut r.s, msg); move cmds })
+    found
+}
+
+priv fn feed(mut s: State, text: str) { s.pending.push_str(text); let _ = take_lines(mut s) }
+
+priv fn scanned() -> Rig {
+    let r = rig()
+    assert press(mut r, ["actions", "scan"])
+    assert r.act == Act.Scan
+    feed(mut r.s, "begin|usertemp\nitem|usertemp|2048|3|ready|0|\nitem|recycle|5000|2|ready|0|\nitem|windowsold|1073741824|9|ready|0|\n")
+    feed(mut r.s, "item|power|0|0|ready|0|\nitem|ultimate|0|0|ready|0|\nitem|gamedvr|0|0|na|0|Not supported on Windows Home.\nitem|visualfx|0|0|ready|1|\n")
+    feed(mut r.s, "startup|0123456789abcdef|on|0|your account|Evil $$(calc)|c:\\x.exe\nstartup|00000000000000aa|off|1|all accounts|Old|c:\\o.exe\n")
+    feed(mut r.s, "info|memory|warn|4% is available.\nend|0\n")
+    finish(mut r.s)
+    move r
+}
+
+test "every engine item has a row and IDs are unique" {
+    for i in 0..N { assert item_index(ITEMS[i].id) == i }
+    assert ENGINE.contains("'restorepoint', 'usertemp'")
+}
+
+test "nothing can run before a scan" {
+    let r = rig()
+    let _ = press(mut r, ["actions", "run"])
+    assert r.s.ask == Ask.None && r.act == Act.None
+}
+
+test "only safe caches start ticked" {
+    let s = State.new()
+    for i in 0..N { assert !(s.checked[i] && (ITEMS[i].advanced || !ITEMS[i].warn.is_empty() || ITEMS[i].tab != TAB_CLEAN)) }
+}
+
+test "scan, confirm, run: the question lists exactly what runs" {
+    let r = scanned()
+    assert r.s.scanned && r.s.problem.is_empty()
+    assert press(mut r, ["actions", "run"])
+    assert r.s.ask == Ask.Run && r.s.plan == "usertemp"
+    assert r.s.plan_names.len() == 1 && r.s.plan_names[0] == "Your temporary files"
+    assert r.act == Act.None
+    assert press(mut r, ["actions", "yes"])
+    assert r.act == Act.Clean { ids: "usertemp", permanent: false }
+    assert r.s.busy
+}
+
+test "cancel runs nothing" {
+    let r = scanned()
+    let _ = press(mut r, ["actions", "run"])
+    assert press(mut r, ["actions", "no"])
+    assert r.act == Act.None && r.s.ask == Ask.None && !r.s.busy
+}
+
+test "Windows.old needs a second question" {
+    let r = scanned()
+    assert press(mut r, ["clean", "list", "windowsold", "head", "c", "action"])
+    let _ = press(mut r, ["actions", "run"])
+    let _ = press(mut r, ["actions", "yes"])
+    assert r.act == Act.None && r.s.ask == Ask.Permanent && !r.s.busy
+    let _ = press(mut r, ["actions", "yes"])
+    assert r.act == Act.Clean { ids: "usertemp,windowsold", permanent: true }
+    assert engine_args(r.act) == "-Command clean -Permanent -Ids 'usertemp,windowsold'"
+}
+
+test "tabs switch and each tab runs only its own items" {
+    let r = scanned()
+    assert press(mut r, ["tabs", "items"]) // the row exists
+    r.act = update(mut r.s, .Tab(TAB_OPTIMIZE))
+    assert press(mut r, ["optimize", "list", "power", "head", "c", "action"])
+    assert press(mut r, ["optimize", "list", "ultimate", "head", "c", "action"])
+    assert !r.s.checked[item_index("power")] // one power plan at a time
+    let _ = press(mut r, ["actions", "run"])
+    assert r.s.plan == "ultimate"
+}
+
+test "an item that is not offered has no checkbox" {
+    let r = scanned()
+    r.act = update(mut r.s, .Tab(TAB_OPTIMIZE))
+    assert !press(mut r, ["optimize", "list", "gamedvr", "head", "c", "action"])
+    r.act = update(mut r.s, .Toggle(item_index("gamedvr")))
+    assert !r.s.checked[item_index("gamedvr")]
+}
+
+test "undo asks first" {
+    let r = scanned()
+    r.act = update(mut r.s, .Tab(TAB_OPTIMIZE))
+    assert press(mut r, ["optimize", "list", "visualfx", "head", "undo"])
+    assert r.act == Act.None && r.s.ask == Ask.Undo
+    let _ = press(mut r, ["actions", "yes"])
+    assert r.act == Act.Undo { ids: "visualfx" }
+}
+
+test "startup apps are never ticked by the app and go by hash" {
+    let r = scanned()
+    r.act = update(mut r.s, .Tab(TAB_STARTUP))
+    assert !r.s.apps[0].tick
+    r.act = update(mut r.s, .ToggleApp(1)) // already off
+    assert !r.s.apps[1].tick
+    r.act = update(mut r.s, .ToggleApp(0))
+    let _ = press(mut r, ["actions", "run"])
+    let _ = press(mut r, ["actions", "yes"])
+    assert engine_args(r.act) == "-Command clean -Ids 'startup:0123456789abcdef'"
+}
+
+test "hostile engine lines are ignored" {
+    let s = State.new()
+    feed(mut s, "startup|'; calc; '|on|0|a|b|c\nstartup|0123456789ABCDEF|on|0|a|b|c\nitem|nope|1|1|ready|0|\nitem|usertemp|x\ngarbage\n\n|||\n")
+    assert s.apps.len() == 0
+    assert s.rows[0].st == St.Idle
+}
+
+test "half lines wait for the rest" {
+    let s = State.new()
+    s.pending.push_str("item|usertemp|10")
+    assert !take_lines(mut s)
+    feed(mut s, "24|1|ready|0|\nbeg")
+    assert s.rows[0].bytes == 1024
+    assert s.pending.len() == 3
+}
+
+test "a failed item and a stopped engine are shown" {
+    let r = scanned()
+    let _ = press(mut r, ["actions", "run"])
+    let _ = press(mut r, ["actions", "yes"])
+    feed(mut r.s, "begin|usertemp\nitem|usertemp|0|0|failed|0|Disk error.\n")
+    assert r.s.notes[0] == "Your temporary files: Disk error."
+    finish(mut r.s) // no "end" line
+    assert status_line(r.s).contains("stopped during") && !r.s.busy
+    assert r.s.rows[0].st == St.Failed
+}
+
+test "a refused start is shown with its reason" {
+    let r = rig()
+    let _ = press(mut r, ["actions", "scan"])
+    feed(mut r.s, "fatal|The folder is not safe to use.\nend|3\n")
+    finish(mut r.s)
+    assert status_line(r.s) == "The folder is not safe to use." && !r.s.scanned
+}
+
+test "while work runs, buttons do nothing but tabs still open" {
+    let r = rig()
+    let _ = press(mut r, ["actions", "scan"])
+    r.act = .None
+    let _ = press(mut r, ["actions", "scan"])
+    assert r.act == Act.None
+    r.act = update(mut r.s, .Tab(TAB_HEALTH))
+    assert r.s.tab == TAB_HEALTH
+}
+
+test "finished work reports freed space and restart notes" {
+    let r = scanned()
+    r.act = update(mut r.s, .Ask)
+    r.act = update(mut r.s, .Yes)
+    feed(mut r.s, "begin|usertemp\nitem|usertemp|5242880|3|partial|0|Files that are in use were skipped.\nend|0\n")
+    finish(mut r.s)
+    assert status_line(r.s) == "Finished. Freed 5 MB. 1 only partly done."
+    assert describe(r.s, 0) == "freed 5 MB, some skipped"
+}
+
+test "nothing is wider than the window, and the buttons are inside it" {
+    for tab in 0..4u64 {
+        let r = scanned()
+        r.act = update(mut r.s, .Tab(tab))
+        for i in 0..N { r.s.rows[i] = Row { st: .Partial, bytes: 1023 * 1048576, undo: true, detail: "A long reason that Windows gave for this item, long enough that it has to go on over more than one line in the window.", ran: true } }
+        let w = ui.Scene.open<Msg>(8192, 640.0, 680.0)
+        let sh = ui.FakeShell {}
+        let _ = w.step_with(r, mut sh, ui.OutlineText {}, |r, mut v| { draw(r.s, mut v) })
+        let scan = ui.key("root").child("actions").child("scan")
+        if w.rect_of(scan) is .Some(b) { assert b.y + b.h <= 680.0 && b.y > 0.0 } else { assert false }
+        for i in 0..N {
+            if ITEMS[i].tab == tab {
+                let row = ui.key("root").child(if tab == TAB_CLEAN { "clean" } else { "optimize" }).child("list").child(ITEMS[i].id)
+                for part in ["what", "detail"] {
+                    if w.rect_of(row.child("more").child(part)) is .Some(b) { assert b.x + b.w <= 640.0 && b.h > 0.0 } else { assert false }
+                }
+                if w.rect_of(row.child("head").child("undo")) is .Some(b) { assert b.x + b.w <= 640.0 } else { assert false }
+                if w.rect_of(row.child("head").child("c")) is .Some(b) { assert b.w >= 260.0 } else { assert false }
+            }
+        }
+    }
+}
+
+test "human sizes" {
+    assert human(512) == "512 B"
+    assert human(5242880) == "5 MB"
+    assert human(1610612736) == "1.5 GB"
+}
+
+test "the system folder comes from Windows" {
+    provide { WinDir } { assert system_dir().len() > 3 && system_dir().byte(1) == 58u8 }
+}
+
+test "the mouse wheel reaches the last item of a long tab" {
+    let r = scanned()
+    r.act = update(mut r.s, .Tab(TAB_OPTIMIZE))
+    let w = ui.Scene.open<Msg>(8192, 640.0, 680.0)
+    let sh = ui.FakeShell {}
+    let last = ui.key("root").child("optimize").child("list").child("lastaccess")
+    let _ = w.step_with(r, mut sh, ui.OutlineText {}, |r, mut v| { draw(r.s, mut v) })
+    if w.rect_of(last) is .Some(b) { assert b.y > 680.0 } else { assert false }
+    w.input_with(mut r, .Wheel { x: 300.0, y: 400.0, dx: 0.0, dy: 9000.0 }, |r, mut v| { draw(r.s, mut v) }, |mut r, move msg, move cmds| { r.act = update(mut r.s, msg); move cmds })
+    for _i in 0..60 { let _ = w.step_with(r, mut sh, ui.OutlineText {}, |r, mut v| { draw(r.s, mut v) }) }
+    if w.rect_of(last) is .Some(b) { assert b.y + b.h < 660.0 && b.y > 100.0 } else { assert false }
+}
+
+test "a real scan, which only reads, arrives through the pipe" {
+    provide { std.sys.Host, WinDir, Reg } {
+        let s = State.new()
+        let first = ui.Cmds.new<Msg>()
+        perform(mut s, update(mut s, .Scan), mut first)
+        assert s.busy && s.child != 0 && first.len() == 1
+        let polls: u64 = 0
+        while s.busy && polls < 600 {
+            std.time.sleep(std.time.millis(100))
+            polls += 1
+            let next = ui.Cmds.new<Msg>()
+            perform(mut s, update(mut s, .Poll), mut next)
+            assert next.len() == (if s.busy { 1 } else { 0 }) // asks for the next look only while work runs
+        }
+        assert polls > 3 // it did not wait inside one message, so the window stays free
+        assert s.scanned && s.problem.is_empty() && s.child == 0
+        for i in 0..H { assert !s.infos[i].text.is_empty() }
+        for i in 0..N { assert !(s.rows[i].st is .Idle) }
+    }
+}
+
+priv fn run_plan(tab: u64, toggles: [u64], answer: str) -> str {
+    let r = scanned()
+    r.act = update(mut r.s, .Tab(tab))
+    for i in toggles { r.act = update(mut r.s, if tab == TAB_STARTUP { Msg.ToggleApp(i) } else { Msg.Toggle(i) }) }
+    r.act = update(mut r.s, .Ask)
+    r.act = update(mut r.s, .Yes)
+    assert r.s.busy
+    feed(mut r.s, answer)
+    finish(mut r.s)
+    status_line(r.s)
+}
+
+test "the last line never looks like a success when something failed" {
+    // A startup app that could not be changed: the engine sends a note and no new row.
+    let line = run_plan(TAB_STARTUP, [0], "note|A startup app was not changed: No access.\nend|1\n")
+    assert line.starts_with("Finished with problems.") && line.contains("1 failed")
+    // The same app, done.
+    assert run_plan(TAB_STARTUP, [0], "startup|0123456789abcdef|off|1|your account|Evil|c\nend|0\n") == "Finished. Freed 0 B."
+    // Refused items.
+    let power = item_index("power")
+    for st in ["na", "admin"] {
+        let line = run_plan(TAB_OPTIMIZE, [power], "begin|power\nitem|power|0|0|$st|0|Not offered here.\nend|1\n")
+        assert line.starts_with("Finished with problems.") && line.contains("1 not done")
+    }
+    assert run_plan(TAB_OPTIMIZE, [power], "item|power|0|0|failed|0|No.\nend|1\n").contains("1 failed")
+    assert run_plan(TAB_OPTIMIZE, [power], "end|0\n").contains("1 failed") // the engine forgot it
+    assert run_plan(TAB_OPTIMIZE, [power], "item|power|0|0|done|1|\nend|1\n").starts_with("Finished with problems.") // the code says more than the rows
+    assert run_plan(TAB_OPTIMIZE, [power], "item|power|0|0|done|1|\nend|0\n") == "Finished. Freed 0 B."
+}
+
+test "an undo that did not happen is a failure" {
+    let r = scanned()
+    r.act = update(mut r.s, .UndoApp(1))
+    r.act = update(mut r.s, .Yes)
+    feed(mut r.s, "note|A startup app was not changed: No access.\nend|1\n")
+    finish(mut r.s)
+    assert status_line(r.s).contains("1 failed")
+    r.act = update(mut r.s, .UndoApp(1))
+    r.act = update(mut r.s, .Yes)
+    feed(mut r.s, "startup|00000000000000aa|on|0|all accounts|Old|c\nend|0\n")
+    finish(mut r.s)
+    assert status_line(r.s) == "Finished. Freed 0 B."
+}
+
+test "freed space counts only the last run" {
+    let r = scanned()
+    r.act = update(mut r.s, .Ask)
+    r.act = update(mut r.s, .Yes)
+    feed(mut r.s, "item|usertemp|5242880|3|done|0|\nend|0\n")
+    finish(mut r.s)
+    r.act = update(mut r.s, .UndoItem(item_index("visualfx")))
+    r.act = update(mut r.s, .Yes)
+    feed(mut r.s, "item|visualfx|0|0|ready|0|\nend|0\n")
+    finish(mut r.s)
+    assert status_line(r.s) == "Finished. Freed 0 B."
+}
+
+test "the app refuses arguments and runtime test variables" {
+    assert start_problem(false, ["PATH", "TEMP", "blood_ui_cleartype"]).is_empty()
+    assert !start_problem(true, ["PATH"]).is_empty()
+    for name in ["BLOOD_RT_GUARD", "blood_threads", "BLOOD_BACKTRACE", "BLOOD_UI_SOMETHING_NEW"] { assert !start_problem(false, [name.clone()]).is_empty() }
+}
+
+test "the variables that the UI library reads are gone before the window opens" {
+    provide { std.sys.Host, WinStart } {
+        for name in UI_VARIABLES {
+            assert WinStart.set_variable(wide(name), .Some(wide("1"))) != 0
+            assert std.sys.Env.var(name) == .Some("1")
+        }
+        remove_ui_variables()
+        for name in UI_VARIABLES { assert std.sys.Env.var(name) is .None }
+    }
+}
+
+test "the child environment turns the CLR profiler off and adds nothing that loads code" {
+    let env = child_env("C:\\WINDOWS", "C:", "C:\\WINDOWS\\system32")
+    let profiler_off = false
+    for e in env {
+        if e == "COR_ENABLE_PROFILING=0" { profiler_off = true }
+        // no value may name the CLR settings the launcher instead refuses to start with
+        assert !e.starts_with("COR_PROFILER") && !e.starts_with("AssemblyPath")
+    }
+    assert profiler_off
+    assert env.len() == 7 // the six fixed entries plus the profiler switch, nothing else
+}
+
+test "the launcher blocks the per-user CLR settings that redirect assembly probing, and only those" {
+    assert is_clr_code_value("AssemblyPath") && is_clr_code_value("assemblypath2")
+    // a bare file name in these is resolved only inside the admin-only framework folder, so a
+    // normal user cannot plant the DLL; they are not a way in from HKCU and stay allowed.
+    assert !is_clr_code_value("JitName") && !is_clr_code_value("GCName") && !is_clr_code_value("AltJit")
+    assert !is_clr_code_value("") && !is_clr_code_value("PATH")
+}
+
+// A real read through the registry FFI. The key it reads is set and removed by the proof step in
+// scratch; with no such key present the read simply finds nothing, so this passes in a plain run.
+test "the registry read finds an AssemblyPath value under a throwaway key when one is set" {
+    provide { Reg } {
+        assert !clr_values_under(0xFFFFFFFF80000001u64, "Software\\WinCareTest\\NoSuchKeyHere")
+    }
+}

@@ -1,82 +1,137 @@
+<div align="center">
+
+<img src="assets/wincare.png" alt="wincare logo" width="128">
+
 # wincare
 
-A cleaner and optimizer for Windows 10 and 11. The window is written in Blood. The work is done by
-`engine.ps1`, which is built into `wincare.exe`.
+**Clean and tune Windows. See everything first. Nothing changes until you say so.**
 
-## Use
+<a href="https://github.com/naroors/WinCare/releases/download/v0.3.0/wincare-setup-0.3.0.exe"><img src="https://img.shields.io/badge/Download-wincare%200.3.0-E8152D?style=for-the-badge&logo=windows&logoColor=white" alt="Download wincare 0.3.0"></a>
+<a href="https://github.com/naroors/WinCare/stargazers"><img src="https://img.shields.io/github/stars/naroors/WinCare?style=for-the-badge&logo=github&label=Star%20this%20repo&color=1C1C1C" alt="Star this repo"></a>
 
-1. Run `wincare-setup.exe`, choose a folder and press **Install**. Or unpack the zip and start `wincare.exe` without installing.
-2. Start wincare and accept the administrator question. On the first start, say what the PC is for: this only changes what is ticked at the start and the order of the Health list.
-3. Press **Scan**. A scan only looks. It never deletes or changes anything.
-4. Tick what you want, or press **Tick all**, then press the red button at the top right, read the list and confirm.
+<img src="https://img.shields.io/badge/Windows-10%20%7C%2011-000000?style=flat-square" alt="Windows 10 and 11">
+<img src="https://img.shields.io/badge/license-MIT-000000?style=flat-square" alt="MIT license">
+<img src="https://img.shields.io/github/downloads/naroors/WinCare/total?style=flat-square&color=000000&label=downloads" alt="Downloads">
 
-**Always run as administrator** in the setup sets the same option as the tick box in the file properties, so Windows still asks at every start. Without it, wincare cleans your own files but does not change Windows settings. To remove wincare, open Installed apps in Windows Settings.
+<br><br>
 
-If Windows says that `VCRUNTIME140.dll` is missing, install the
-[Microsoft Visual C++ Redistributable (x64)](https://aka.ms/vs/17/release/vc_redist.x64.exe).
+<img src="docs/design/built/03-clean.png" alt="The Clean tab after a scan" width="760">
 
-| Tab | What is there |
+<sub>Screenshot with example data</sub>
+
+</div>
+
+## Get started
+
+1. **[Download the setup](https://github.com/naroors/WinCare/releases/download/v0.3.0/wincare-setup-0.3.0.exe)** and run it.
+2. Choose a folder and press **Install**. Say yes when Windows asks for permission.
+3. Open wincare and press **Scan**. A scan only looks.
+4. Tick what you want, press the red button, check the list and confirm.
+
+> [!NOTE]
+> The files are not signed, so Windows may warn about an unknown publisher.
+> If it says `VCRUNTIME140.dll` is missing, install the [Visual C++ Redistributable (x64)](https://aka.ms/vs/17/release/vc_redist.x64.exe).
+
+Prefer no installer? Take the zip from the [releases page](https://github.com/naroors/WinCare/releases/tag/v0.3.0) and run `wincare.exe`.
+
+## What it does
+
+| Tab | What you get |
 |---|---|
-| Clean | Temporary files, caches, update downloads, Recycle Bin, old Windows components. Under "Think first": everything that is permanent or has a drawback |
-| Optimize | Restore point, DNS cache, drive optimization, repair, visual effects, power plans. Advanced: hibernation, reserved storage, Windows compression, game recording, background apps, last access times |
-| Startup | Programs that start when you sign in. Nothing is ticked for you |
-| Health | 17 values that wincare only reads and explains, such as disk health and protection |
+| **Clean** | Temporary files, caches, update downloads. Riskier things, such as the Recycle Bin, are under **Think first** |
+| **Optimize** | Restore point, DNS cache, drive optimization, repair, power plans and more. Riskier ones are under **Advanced** |
+| **Startup** | Turn off programs that start when you sign in |
+| **Health** | 17 readings, such as disk health and protection. Read only |
 
-Only safe caches, and drive optimization if you choose Games or Work, are ticked at the start. Everything with a real drawback shows a warning.
+**Tick all** selects a whole list. On the first start, wincare asks what the PC is for (games, work or a bit of everything). This only changes what is ticked at the start and the order of the Health list.
 
-## Undo
+## Safe by design
 
-Settings and startup apps get an **Undo** button after a change. The original is saved before the first
-change in `%ProgramData%\WinCare`, which only administrators can use. wincare also tries to make a
-Windows restore point before it changes a setting, and tells you if that fails.
-Deleted files, old components and the previous Windows version cannot be brought back.
+- A scan never changes anything.
+- You see the exact list before anything runs. Deleting Windows.old asks twice.
+- Only safe caches, and drive optimization for Games or Work, are ticked for you.
+- Changed settings and startup programs get an **Undo** button.
+- It never turns off Defender, Windows Update, SmartScreen, User Account Control or processor protections.
 
-## What wincare does not do, and why
+> [!WARNING]
+> Deleted files do not go to the Recycle Bin. Deleted files, old Windows components and the previous Windows version cannot be brought back.
 
-- **Clear memory** (`standby`) or **turn off memory compression** (`memcompress`): Windows already gives cached memory to apps that need it.
-- **Turn off SysMain** (`sysmain`) or **delete Prefetch files** (`prefetch`): apps start slower.
-- **Processor priority values** (`prioritysep`), **timer resolution** (`timerres`), **multimedia scheduler values** (`mmcss`): no proven gain.
-- **Boot timer options** (`bcdtimers`): can make timing worse.
-- **Network values** (`netthrottle`, `nagle`, `autotuning`): no gain for most games, and turning off auto-tuning makes downloads slower.
-- **Core parking** (`coreparking`) and **power throttling** (`powerthrottle`): small gain or a loss, and more heat.
-- **Telemetry services** (`telemetry`): not a speed gain.
-- **Short file names** (`names83`): can break installed programs.
+## Good to know
+
+- **Admin rights:** the setup's "Always run as administrator" box is on by default, and Windows still asks at every start. Without it, wincare cleans your own files only.
+- **Remove it:** Windows Settings, then Installed apps.
+- **Status:** a personal project, not production ready. The setup was tested by hand on one Windows 11 PC. Windows 10 is untested.
+
+<details>
+<summary><b>What wincare does not do, and why</b></summary>
+
+- **Clear memory** or **turn off memory compression**: Windows already gives cached memory to apps that need it.
+- **Turn off SysMain** or **delete Prefetch files**: apps start slower.
+- **Processor priority, timer resolution, multimedia scheduler values**: no proven gain.
+- **Boot timer options**: can make timing worse.
+- **Network values**: no gain for most games, and turning off auto-tuning makes downloads slower.
+- **Core parking and power throttling**: small gain or a loss, and more heat.
+- **Telemetry services**: not a speed gain.
+- **Short file names**: can break installed programs.
 - **Registry cleaning**: no real gain, and it can break programs.
-- It never turns off or weakens Defender, Windows Update, SmartScreen, User Account Control, kernel protection or processor protection.
 
-## Safety at start
+</details>
 
-Because wincare runs with administrator rights, it checks how it was started before it opens its window, so another program running as the same user cannot steer it:
+<details>
+<summary><b>How undo works</b></summary>
 
-- It refuses to start if it was given any command-line argument, and it clears the drawing-library variables (`BLOOD_UI_*`) from its own environment. It refuses to start if any other `BLOOD_*` variable is set.
-- It refuses to start the cleaning work if the account's per-user .NET Framework settings (`HKEY_CURRENT_USER\Software\Microsoft\.NETFramework`) include `AssemblyPath` or `AssemblyPath2`, which could make the elevated Windows PowerShell load code from a folder a normal user can write. It also starts PowerShell with `COR_ENABLE_PROFILING=0` so a per-user CLR profiler cannot load code into it.
+The original setting is saved before the first change in `%ProgramData%\WinCare`, which only administrators can use. wincare also tries to make a Windows restore point before it changes a setting, and tells you if that fails.
 
-## Build and test
+</details>
 
-    powershell -ExecutionPolicy Bypass -File build.ps1          # wincare.exe, asks for administrator rights
-    powershell -ExecutionPolicy Bypass -File build.ps1 -Dev     # wincare-dev.exe, does not ask, for a look at the window
-    powershell -ExecutionPolicy Bypass -File engine.tests.ps1   # run without administrator rights
-    blood test                                                  # after build.ps1, or build.ps1 -EmbedOnly
-    powershell -ExecutionPolicy Bypass -File installer\build.ps1   # wincare-setup.exe, see installer/README.md
+<details>
+<summary><b>Safety at start</b></summary>
+
+Because wincare runs with administrator rights, it checks how it was started, so another program running as the same user cannot steer it:
+
+- It refuses any command-line argument, clears the drawing-library variables (`BLOOD_UI_*`) and refuses to start if any other `BLOOD_*` variable is set.
+- It refuses to start the cleaning work if your per-user .NET Framework settings include `AssemblyPath` or `AssemblyPath2`. It starts PowerShell with `COR_ENABLE_PROFILING=0`.
+
+</details>
+
+<details>
+<summary><b>Limits</b></summary>
+
+- Blood is pre-alpha and can break this on an update.
+- Files in use, and temporary files from the last 24 hours, are kept.
+- Each cleaned item stops after 10 minutes or 500,000 files and says so. Run it again to continue.
+- If you close the window while it works, the running job still finishes.
+- The first-start answer is stored in `HKCU\Software\wincare` of the account that runs wincare.
+- If you sign in as a normal user and type another account's password at the administrator question, items that belong to your own account are not offered.
+- Undo of hibernation uses the normal file size, not a size you set yourself.
+- The Startup tab does not list scheduled tasks, services or Store apps.
+- A temporary folder that you moved elsewhere is not cleaned.
+- Game recording and background apps are not offered on Windows Home.
+
+</details>
+
+<details>
+<summary><b>Build it yourself</b></summary>
+
+The window is written in Blood. The work is done by `engine.ps1`, which is built into `wincare.exe`.
+
+    powershell -ExecutionPolicy Bypass -File build.ps1               # wincare.exe
+    powershell -ExecutionPolicy Bypass -File build.ps1 -Dev          # wincare-dev.exe, no admin request
+    powershell -ExecutionPolicy Bypass -File engine.tests.ps1        # run without administrator rights
+    blood test                                                       # after build.ps1 or build.ps1 -EmbedOnly
+    powershell -ExecutionPolicy Bypass -File installer\build.ps1     # wincare-setup.exe, see installer/README.md
     powershell -ExecutionPolicy Bypass -File package.ps1 -Version 0.3.0
 
-The engine tests use a temporary folder and the key `HKCU\Software\WinCareTest`, and only record Windows
-commands. `engine.ps1` also works alone: see `engine.ps1 -Help`. The app itself never runs that file.
+The engine tests use a temporary folder and `HKCU\Software\WinCareTest`, and only record Windows commands. `engine.ps1` also works alone: see `engine.ps1 -Help`.
 
-## Limits
+</details>
 
-- Personal tool, not production ready. Blood is pre-alpha and can break this on an update.
-- The exe and the setup are not signed, so Windows shows an unknown publisher.
-- Cleaned files do not go to the Recycle Bin. Files in use, and temporary files from the last 24 hours, are kept.
-- Each cleaned item stops after 10 minutes or 500,000 files and says so. Run it again to continue.
-- If you close the window while it works, the running job still finishes in the background.
-- The answer to "What is this PC for?" is stored for the account that runs wincare, in `HKCU\Software\wincare`.
-- If you sign in as a normal user and type another account's password at the administrator question, items that belong to your own account are not offered.
-- Undo of hibernation turns it on again with the normal file size, not a size you set yourself.
-- The Startup tab does not list scheduled tasks, services or Store apps.
-- A temporary folder that you moved to another place is not cleaned.
-- Game recording and background apps use policies that Windows Home does not support, so they are not offered there.
-
-## Licence
+## License
 
 MIT, see [LICENSE](LICENSE).
+
+<div align="center">
+
+**If wincare helped you, [give it a star ⭐](https://github.com/naroors/WinCare/stargazers)**
+
+</div>

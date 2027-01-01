@@ -76,3 +76,7 @@ commands. `engine.ps1` also works alone: see `engine.ps1 -Help`. The app itself 
 - The Startup tab does not list scheduled tasks, services or Store apps.
 - A temporary folder that you moved to another place is not cleaned.
 - Game recording and background apps use policies that Windows Home does not support, so they are not offered there.
+
+## Licence
+
+MIT, see [LICENSE](LICENSE).

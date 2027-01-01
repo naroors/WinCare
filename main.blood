@@ -1,0 +1,276 @@
+namespace wincare
+
+pub const N: u64 = 13
+
+pub const IDS: [str; 13] = [
+    "usertemp", "thumbs", "shader", "crash", "browser", "recycle", "wintemp",
+    "winupdate", "delivery", "dns", "trim", "component", "power",
+]
+
+pub const NAMES: [str; 13] = [
+    "Your temp files (older than 1 day)",
+    "Thumbnail and icon cache",
+    "GPU shader cache",
+    "Crash dumps and error reports",
+    "Browser caches (Chrome, Edge, Brave, Firefox)",
+    "Recycle Bin (permanent)",
+    "Windows temp files (admin)",
+    "Windows Update downloads (admin)",
+    "Delivery Optimization cache (admin)",
+    "Flush DNS cache",
+    "Optimize system drive: TRIM or defrag (admin)",
+    "Remove old Windows components (admin)",
+    "Switch to High performance power plan",
+]
+
+// Item states.
+pub const IDLE: u8 = 0
+pub const READY: u8 = 1
+pub const DONE: u8 = 2
+pub const PARTIAL: u8 = 3
+pub const ADMIN: u8 = 4
+pub const FAILED: u8 = 5
+
+pub const MAX_POLLS: u64 = 7200 // 30 minutes at 250 ms
+
+@derive(Copy, Eq) pub enum Msg {
+    Toggle(u64)
+    Scan
+    Ask
+    Cancel
+    Clean
+    Poll
+    Startup
+}
+
+@derive(Copy) pub struct State {
+    // Only safe caches start ticked.
+    pub checked: [bool; 13] = [true, true, true, true, true, false, true, true, true, false, false, false, false]
+    pub bytes: [u64; 13] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    pub states: [u8; 13] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    pub busy: bool = false
+    pub cleaning: bool = false
+    pub confirm: bool = false
+    pub lost: bool = false
+    pub polls: u64 = 0
+}
+
+pub fn selected_ids(s: State) -> str {
+    let out: str = ""
+    for i in 0..N {
+        if s.checked[i] {
+            if !out.is_empty() { out.push(",") }
+            out.push(IDS[i])
+        }
+    }
+    out
+}
+
+pub fn state_code(name: str) -> u8 {
+    match name {
+        "ready" => READY
+        "done" => DONE
+        "partial" => PARTIAL
+        "admin" => ADMIN
+        _ => FAILED
+    }
+}
+
+/// Applies the engine's `id|bytes|files|state` lines. Unknown or broken lines are ignored.
+pub fn apply_result(mut s: State, text: str) {
+    for line in text.lines() {
+        let parts = line.trim().split("|")
+        if parts.len() == 4 {
+            for i in 0..N {
+                if parts[0] == IDS[i] {
+                    s.bytes[i] = std.num.parse_u64(parts[1]) ?? 0
+                    s.states[i] = state_code(parts[3])
+                }
+            }
+        }
+    }
+}
+
+pub fn human(bytes: u64) -> str {
+    if bytes >= 1073741824 {
+        "${bytes / 1073741824}.${(bytes % 1073741824) * 10 / 1073741824} GB"
+    } else if bytes >= 1048576 {
+        "${bytes / 1048576} MB"
+    } else if bytes >= 1024 {
+        "${bytes / 1024} KB"
+    } else {
+        "${bytes} B"
+    }
+}
+
+fn describe(s: State, i: u64) -> str {
+    let code = s.states[i]
+    if code == ADMIN { return "needs admin" }
+    if code == FAILED { return "failed" }
+    if code == IDLE { return "" }
+    // Items 9 to 12 are actions with no size.
+    if i >= 8 {
+        return if code == DONE { "done" } else { "available" }
+    }
+    if code == PARTIAL { return "${human(s.bytes[i])}, some in use" }
+    if code == DONE { return "freed ${human(s.bytes[i])}" }
+    human(s.bytes[i])
+}
+
+fn status_line(s: State) -> str {
+    if s.busy { return if s.cleaning { "Cleaning... this can take several minutes" } else { "Scanning..." } }
+    if s.lost { return "The engine did not answer. Check that engine.ps1 is next to the app." }
+    let total: u64 = 0
+    let any = false
+    for i in 0..N {
+        if s.states[i] != IDLE { any = true }
+        if s.checked[i] && s.states[i] != ADMIN { total += s.bytes[i] }
+    }
+    if !any { return "Press Scan. Scanning never deletes anything." }
+    if s.cleaning { return "Finished. Freed ${human(total)}." }
+    "Selected items can free ${human(total)}."
+}
+
+pub fn draw(s: State, mut v: ui.View<Msg>) {
+    let t = ui.Theme.dark()
+    let root = v.style(ui.Style { bg: .Some(t.bg), pad: ui.Insets.all(20.0) })
+    let title = v.style(ui.Style { font: ui.Font.sized(22.0, ui.FACE_SEMIBOLD) })
+    let muted = v.style(ui.Style { color: .Some(t.muted) })
+    v.col("root", ui.Box { h: .Fill, gap: 8.0, style: root }) { mut v =>
+        v.text("title", "WinCare", title)
+        v.text("status", status_line(s), muted)
+        for i in 0..N {
+            v.row(IDS[i], ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+                let mark: ui.kit.CheckState = if s.checked[i] { .Checked } else { .Unchecked }
+                ui.kit.checkbox(mut v, "c", NAMES[i], mark, .Toggle(i), .Dark)
+                v.space()
+                v.text("v", describe(s, i), muted)
+            }
+        }
+        if s.confirm {
+            v.text("warn", "Delete or run the ticked items? Deleted files cannot be recovered.", title)
+            v.row("yesno", ui.Box { gap: 10.0 }) { mut v =>
+                ui.kit.button(mut v, "yes", "Yes, clean", ui.kit.ButtonStyle { kind: .Danger }, .Dark, .Clean)
+                ui.kit.button(mut v, "no", "Cancel", ui.kit.ButtonStyle {}, .Dark, .Cancel)
+            }
+        } else {
+            v.row("actions", ui.Box { gap: 10.0 }) { mut v =>
+                ui.kit.button(mut v, "scan", "Scan", ui.kit.ButtonStyle { kind: .Primary, disabled: s.busy }, .Dark, .Scan)
+                ui.kit.button(mut v, "clean", "Clean selected", ui.kit.ButtonStyle { disabled: s.busy || selected_ids(s).is_empty() }, .Dark, .Ask)
+                ui.kit.button(mut v, "startup", "Startup apps", ui.kit.ButtonStyle {}, .Dark, .Startup)
+            }
+        }
+    }
+}
+
+fn result_path() -> str needs { std.sys.Env } {
+    "${std.sys.Env.var("TEMP") ?? "."}\\wincare-result.txt"
+}
+
+/// Starts a program without waiting for it, so the window stays responsive.
+fn launch(program: str, args: [str]) -> bool needs { std.sys.Process } {
+    let cmd = std.sys.command(program)
+    for a in args { std.sys.arg(mut cmd, a.clone()) }
+    let options = std.sys.SpawnOptions {
+        stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true, detached: false,
+    }
+    try {
+        let child = std.sys.spawn_io(cmd, options)?
+        match move child.detach() {
+            .Ok { value: _ } => true
+            .Err { error } => {
+                let std.sys.IoDetachError { child: left, error: _ } = move error
+                left.abort()
+                false
+            }
+        }
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+}
+
+fn start_engine(mut s: State, cleaning: bool, mut cmds: ui.Cmds<Msg>) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let out = result_path()
+    try { std.sys.Fs.remove(out)? } catch { std.sys.IoError { .. } => () }
+    let args: Vec<str> = [
+        "-NoProfile", "-WindowStyle", "Hidden", "-ExecutionPolicy", "Bypass", "-File", "engine.ps1",
+    ]
+    if cleaning {
+        args.push("clean")
+        args.push("-Ids")
+        args.push(selected_ids(s))
+    } else {
+        args.push("scan")
+    }
+    args.push("-Out")
+    args.push(out)
+    s.cleaning = cleaning
+    s.confirm = false
+    s.polls = 0
+    s.states = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    s.bytes = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    s.busy = std.sys.Fs.exists("engine.ps1") ?? false
+    if s.busy { s.busy = launch("powershell.exe", args.view_of()) }
+    s.lost = !s.busy
+    if s.busy { cmds.after(std.time.millis(250), .Poll) }
+}
+
+fn poll(mut s: State, mut cmds: ui.Cmds<Msg>) needs { std.sys.Env, std.sys.Fs } {
+    if !s.busy { return }
+    let text: str = try { std.sys.Fs.read_text(result_path())? } catch {
+        std.sys.IoError { .. } => ""
+        std.Malformed { .. } => ""
+    }
+    if !text.is_empty() {
+        apply_result(mut s, text)
+        s.busy = false
+        return
+    }
+    s.polls += 1
+    if s.polls >= MAX_POLLS {
+        s.busy = false
+        s.lost = true
+        return
+    }
+    cmds.after(std.time.millis(250), .Poll)
+}
+
+fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    match msg {
+        .Toggle(i) => if !s.busy { s.checked[i] = !s.checked[i] }
+        .Scan => if !s.busy { start_engine(mut s, false, mut cmds) }
+        .Ask => if !s.busy { s.confirm = true }
+        .Cancel => s.confirm = false
+        .Clean => if !s.busy && s.confirm { start_engine(mut s, true, mut cmds) }
+        .Poll => poll(mut s, mut cmds)
+        .Startup => { let _ = launch("explorer.exe", ["ms-settings:startupapps"]) }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        provide { ui.WindowHost } {
+            ui.app.run("WinCare", 640.0, 680.0, State {}, draw, |mut s, move msg, mut cmds| { on(mut s, move msg, mut cmds) })
+        }
+    }
+}
+
+test "apply_result reads engine lines" {
+    let s = State {}
+    apply_result(mut s, "usertemp|2048|3|ready\nwintemp|0|0|admin\ngarbage\n")
+    assert s.bytes[0] == 2048
+    assert s.states[0] == READY
+    assert s.states[6] == ADMIN
+    assert s.states[1] == IDLE
+}
+
+test "selected_ids lists only ticked items" {
+    let s = State {}
+    assert selected_ids(s) == "usertemp,thumbs,shader,crash,browser,wintemp,winupdate,delivery"
+}
+
+test "human sizes" {
+    assert human(512) == "512 B"
+    assert human(5242880) == "5 MB"
+    assert human(1610612736) == "1.5 GB"
+}

@@ -20,7 +20,7 @@ that file at the next start. The empty folder goes at once.
 
 ## Limits
 
-- Not production ready: never run with administrator rights on a real PC yet.
+- Not production ready: tested by hand with administrator rights on one Windows 11 PC only.
 - The setup and the exe are not signed, so Windows shows "unknown publisher".
 - No silent install, no command line, English only, one install per PC.
 - Folders with a link or cloud placeholder (OneDrive) in the path are refused.

@@ -1,9 +1,9 @@
 Package {
     name: "wincare"
-    version: "0.2.0"
+    version: "0.3.0"
     entry: "wincare.main"
-    ffi: Ffi { symbols: ["GetSystemDirectoryW", "SetEnvironmentVariableW", "MessageBoxW", "RegOpenKeyExW", "RegQueryValueExW", "RegCloseKey"], windows: Link { libs: ["advapi32"] } }
-    windows: Windows { product: "WinCare", description: "WinCare" }
+    ffi: Ffi { symbols: ["GetSystemDirectoryW", "SetEnvironmentVariableW", "MessageBoxW", "RegOpenKeyExW", "RegQueryValueExW", "RegCloseKey", "RegGetValueW", "RegSetKeyValueW", "blood_win_hwnd_for_host", "DwmSetWindowAttribute", "IsZoomed", "IsWindowArranged", "GetWindowRect", "GetDpiForWindow", "CreateRectRgn", "CreateEllipticRgn", "CombineRgn", "DeleteObject", "SetWindowRgn"], windows: Link { libs: ["advapi32", "dwmapi", "gdi32"] } }
+    windows: Windows { icon: "assets/wincare.ico", product: "wincare", description: "wincare" }
     deps: [
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] },
         Dep { name: "ui.app", source: .Blood, allow_ffi: true },

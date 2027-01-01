@@ -1,0 +1,90 @@
+/// wincare-setup.exe: one window that installs wincare. A copy of it named uninstall.exe removes it.
+namespace setup
+
+const WIDTH: f32 = 560.0
+const HEIGHT: f32 = 480.0
+
+fn pick(mut s: setup.State) needs { std.sys.Process, setup.Win, ui.desktop.Host } {
+    let options = ui.desktop.OpenFileOptions {
+        title: .Some("Choose where to install wincare"), can_choose_files: false, can_choose_directories: true,
+    }
+    try {
+        if ui.desktop.open_files(options)? is .Some(paths) {
+            if paths.len() > 0 {
+                s.picked = paths[0].clone()
+                s.checked = false
+                run_script(mut s, "probe")
+            }
+        }
+    } catch {
+        _ => { s.problem = "Windows could not show the folder picker."; s.screen = .Problem }
+    }
+}
+
+/// Does the outside part of one message.
+fn perform(mut s: setup.State, msg: setup.Msg, mut cmds: ui.Cmds<setup.Msg>) needs { std.sys.Process, setup.Win, ui.desktop.Host } {
+    match update(mut s, msg) {
+        .None => ()
+        .Poll => {
+            if s.focus_cancel { cmds.focus(ui.key("root").child("page").child("cancel")); s.focus_cancel = false }
+            poll(mut s)
+        }
+        .Pick => pick(mut s)
+        .Probe => run_script(mut s, "probe")
+        .Install => run_script(mut s, "install")
+        .Uninstall => { s.step = 1; run_script(mut s, "uninstall") }
+        .Open => if open_app(s.link) { cmds.quit() }
+        .Quit => cmds.quit()
+    }
+}
+
+/// Runs the window until it closes. `logo` holds LOGO_SIDE x LOGO_SIDE RGBA pixels.
+fn run_window(move state: setup.State, logo: [u8]) -> u8 needs { ui.WindowHost, std.sys.Process, setup.Win, CornerSys, ui.desktop.Host } {
+    let r = ui.app.Runner.open<ui.app.Main, setup.Msg>()
+    defer r.close()
+    let s = move state
+    // The unified toolbar leaves no Windows title strip; Windows 11 rounds the corners.
+    let size = ui.Size { w: WIDTH, h: HEIGHT }
+    let spec = ui.app.WindowSpec { kind: .Standard { initial_size: size, min: .Some(size), toolbar: .Unified {} } }
+    let uploaded = false
+    let cut: u64 = 0
+    while r.next(
+        mut s,
+        |now, mut sh| {
+            sh.window_with(ui.app.MAIN, "wincare setup", spec)
+            sh.on_close(.Close)
+            if now.busy || now.focus_cancel { sh.every("poll", std.time.millis(60), .Poll) }
+        },
+        |_id, now, mut v| draw(now, mut v),
+        |mut now, move msg, mut cmds| perform(mut now, msg, mut cmds),
+    ) {
+        let square = keep_corners(r.window_handle(ui.app.MAIN), mut cut)
+        if square != s.square {
+            s.square = square
+            r.invalidate(ui.app.MAIN)
+            r.wake_now()
+        }
+        if !uploaded && r.is_open(ui.app.MAIN) {
+            uploaded = true
+            if logo.len() == LOGO_SIDE * LOGO_SIDE * 4 {
+                let _ = r.with_window(ui.app.MAIN, |mut w| { s.logo = w.upload_image(logo, LOGO_SIDE, LOGO_SIDE) })
+                r.invalidate(ui.app.MAIN)
+                r.wake_now()
+            }
+        }
+    }
+    0
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, setup.Win } {
+        if !start_is_safe() { return 3 }
+        provide { CornerSys, ui.WindowHost, ui.desktop.DesktopSys, ui.desktop.Host.Live } {
+            // uninstall.exe carries no app, so under any name it can only remove.
+            let s = State.start(is_uninstaller(own_path()) || payload_size(PAYLOAD_APP) == 0)
+            s.need = payload_size(PAYLOAD_APP) + payload_size(PAYLOAD_UNINSTALLER)
+            if s.uninstall { s.checked = true } else { run_script(mut s, "probe") }
+            run_window(move s, payload(PAYLOAD_LOGO))
+        }
+    }
+}

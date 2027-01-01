@@ -1,0 +1,86 @@
+/// Smooth window corners of radius 16 on Windows 11. Windows' own rounding is fixed at about 8,
+/// so it is switched off, the backdrop is removed, and the app draws its black background rounded
+/// over a transparent window. Blood's Windows host sets these attributes back when the window is
+/// activated or the theme or scale changes, so `keep_corners` runs after every turn of the loop.
+///
+///
+/// The host paints the hover of its Close button over the corner and cannot be told otherwise. A
+/// window region cuts that away: only the top right corner, a little outside the smooth edge.
+///
+/// To use it: after `r.next(..)` call `keep_corners(r.window_handle(id), mut cut)` with a `u64`
+/// that starts at 0, and draw the root with `corner_radius(square)`. The package needs the symbols
+/// below and the libraries `dwmapi` and `gdi32`.
+namespace setup
+
+pub const CORNER_RADIUS: f32 = 16.0
+
+// DWM attributes and their values.
+priv const CORNER_PREFERENCE: u32 = 33u32
+priv const BORDER_COLOR: u32 = 34u32
+priv const BACKDROP_TYPE: u32 = 38u32
+priv const DO_NOT_ROUND: u32 = 1u32
+priv const NO_BACKDROP: u32 = 1u32
+priv const NO_COLOR: u32 = 0xFFFFFFFEu32
+
+@derive(Copy)
+@repr(transparent)
+pub struct CornerHwnd { priv addr: u64 }
+
+pub extern service CornerSys {
+    fn hwnd_for_host(host: u64) -> Option<CornerHwnd> = "blood_win_hwnd_for_host"
+    fn set_attribute(hwnd: Option<CornerHwnd>, attribute: u32, @ptr value: [u32], bytes: u32) -> i32 = "DwmSetWindowAttribute"
+    fn is_zoomed(hwnd: Option<CornerHwnd>) -> i32 = "IsZoomed"
+    fn is_arranged(hwnd: Option<CornerHwnd>) -> i32 = "IsWindowArranged"
+    fn window_rect(hwnd: Option<CornerHwnd>, @ptr mut rect: [i32]) -> i32 = "GetWindowRect"
+    fn dpi(hwnd: Option<CornerHwnd>) -> u32 = "GetDpiForWindow"
+    fn rect_region(left: i32, top: i32, right: i32, bottom: i32) -> u64 = "CreateRectRgn"
+    fn ellipse_region(left: i32, top: i32, right: i32, bottom: i32) -> u64 = "CreateEllipticRgn"
+    fn combine(into: u64, a: u64, b: u64, mode: i32) -> i32 = "CombineRgn"
+    fn delete_region(handle: u64) -> i32 = "DeleteObject"
+    fn set_region(hwnd: Option<CornerHwnd>, handle: u64, redraw: i32) -> i32 = "SetWindowRgn"
+}
+
+/// Cuts the top right corner off a window of this width, or nothing when `width` is 0.
+priv fn cut_corner(hwnd: CornerHwnd, width: i32, radius: i32) needs { CornerSys } {
+    if width == 0i32 {
+        let _ = CornerSys.set_region(.Some(hwnd), 0u64, 1i32)
+        return
+    }
+    let all = CornerSys.rect_region(0i32, 0i32, 32000i32, 32000i32)
+    let notch = CornerSys.rect_region(width - radius, 0i32, width, radius)
+    let round = CornerSys.ellipse_region(width - 2i32 * radius, 0i32, width + 1i32, 2i32 * radius + 1i32)
+    let _ = CornerSys.combine(notch, notch, round, 4i32)   // the square without the circle
+    let _ = CornerSys.combine(all, all, notch, 4i32)
+    let _ = CornerSys.delete_region(notch)
+    let _ = CornerSys.delete_region(round)
+    // Windows owns the region once it is set.
+    if CornerSys.set_region(.Some(hwnd), all, 1i32) == 0i32 { let _ = CornerSys.delete_region(all) }
+}
+
+priv fn set(hwnd: CornerHwnd, attribute: u32, value: u32) -> bool needs { CornerSys } {
+    let v: [u32; 1] = [value]
+    CornerSys.set_attribute(.Some(hwnd), attribute, v[..], 4u32) >= 0i32
+}
+
+/// Applies the attributes. True means the window is drawn square: it is maximized or snapped,
+/// or this PC refused a call (Windows 10), and then Windows' own look stays.
+pub fn keep_corners(host: u64, mut cut: u64) -> bool needs { CornerSys } {
+    if host == 0u64 { return true }
+    if CornerSys.hwnd_for_host(host) is .Some(hwnd) {
+        // The backdrop first: where it cannot be removed, nothing else is changed.
+        if !set(hwnd, BACKDROP_TYPE, NO_BACKDROP) { return true }
+        if !set(hwnd, CORNER_PREFERENCE, DO_NOT_ROUND) { return true }
+        let _ = set(hwnd, BORDER_COLOR, NO_COLOR)
+        let square = CornerSys.is_zoomed(.Some(hwnd)) != 0i32 || CornerSys.is_arranged(.Some(hwnd)) != 0i32
+        let rect: [i32; 4] = [0i32, 0i32, 0i32, 0i32]
+        let width: i32 = if !square && CornerSys.window_rect(.Some(hwnd), mut rect[..]) != 0i32 { rect[2] - rect[0] } else { 0i32 }
+        let radius = (CornerSys.dpi(.Some(hwnd)) * 14u32 / 96u32).to_i32()
+        // Set again only when the window has another width or scale.
+        let key = if width == 0i32 { 0u64 } else { width.to_u64() * 10000u64 + radius.to_u64() }
+        if key != cut { cut_corner(hwnd, width, radius); cut = key }
+        return square
+    }
+    true
+}
+
+pub fn corner_radius(square: bool) -> f32 { if square { 0.0 } else { CORNER_RADIUS } }

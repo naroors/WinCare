@@ -1,0 +1,42 @@
+{
+  "task": "Design one desktop app icon",
+  "app": {
+    "name": "wincare",
+    "what_it_does": "Shows what can be removed from a Windows PC and removes only what the user ticks"
+  },
+  "concept": "A bold geometric lowercase letter w built from four straight diagonal strokes of equal thickness. The first three strokes are white and joined. The fourth stroke, on the far right, is red and separated from the others by a thin, clean black gap, as if it is leaving the letter.",
+  "composition": {
+    "canvas": "1024x1024, square, 1:1",
+    "background": "Solid black rounded square that fills the canvas, corner radius about 22 percent",
+    "subject": "The w is centred optically and takes up about 62 percent of the width",
+    "view": "Straight on, flat, no perspective",
+    "margin": "Equal empty black space on the left and right"
+  },
+  "colors": {
+    "background": "#000000",
+    "first_three_strokes": "#FAFAFA",
+    "fourth_stroke": "#E8152D",
+    "rule": "Use only these three colors, each as a flat solid fill"
+  },
+  "shape": {
+    "stroke_weight": "Heavy, about 13 percent of the canvas width",
+    "stroke_ends": "Cut flat and horizontal at the top and bottom",
+    "corners": "Sharp and exact",
+    "gap": "About 4 percent of the canvas width, parallel to the red stroke"
+  },
+  "style": "Flat vector logo, minimal, bare, cold, exact, crisp edges, high contrast",
+  "must_work_at": "16x16 pixels: the letter and the red stroke must still be clear",
+  "output": {
+    "format": "PNG",
+    "outside_the_rounded_square": "Transparent",
+    "count": 1
+  },
+  "avoid": [
+    "any other text or letters",
+    "gradients, glow, shadows, gloss, 3D, texture, noise",
+    "outlines or borders",
+    "the Windows logo or a four-pane window",
+    "brooms, brushes, shields, gears, rockets, sparkles, check marks",
+    "a mockup, a device, a desk scene, several versions in one image"
+  ]
+}

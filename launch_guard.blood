@@ -26,14 +26,14 @@ fn wide(text: str) -> Vec<u16> {
 /// before main, where it is too late to remove them. So any other BLOOD_ variable is refused.
 pub fn start_problem(has_arguments: bool, names: [str]) -> str {
     if has_arguments {
-        return "WinCare was started with extra instructions (command line arguments). It accepts none, because another program could use them to control it. Nothing was done. Start WinCare from its own icon."
+        return "wincare was started with extra instructions (command line arguments). It accepts none, because another program could use them to control it. Nothing was done. Start wincare from its own icon."
     }
     for name in names {
         let upper = std.text.ascii_upper_str(name)
         let removed = false
         for known in UI_VARIABLES { if upper == known { removed = true } }
         if upper.starts_with("BLOOD_") && !removed {
-            return "A test variable for the Blood language is set in Windows (its name starts with BLOOD_). It can change how WinCare works, so WinCare did not start. Remove it under Environment Variables in Windows, then start WinCare again."
+            return "A test variable for the Blood language is set in Windows (its name starts with BLOOD_). It can change how wincare works, so wincare did not start. Remove it under Environment Variables in Windows, then start wincare again."
         }
     }
     ""
@@ -50,6 +50,6 @@ pub fn start_is_safe() -> bool needs { std.sys.Env, WinStart } {
     for entry in std.sys.Env.vars() { names.push(entry.0.clone()) }
     let problem = start_problem(std.sys.Env.arg_bytes(0) is .Some(_), names)
     if problem.is_empty() { return true }
-    let _ = WinStart.message(0, wide(problem), wide("WinCare"), 48) // 48: warning sign and OK button
+    let _ = WinStart.message(0, wide(problem), wide("wincare"), 48) // 48: warning sign and OK button
     false
 }

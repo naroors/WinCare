@@ -1,0 +1,194 @@
+/// The screens of the setup window, as drawn in docs/design (screens 15 to 17).
+namespace setup
+
+fn rgb(hex: u32) -> ui.Color { ui.Color.from_rgb(hex, 1.0) }
+
+const T1: u32 = 0xFAFAFA
+const T2: u32 = 0xA6A6A6
+const T3: u32 = 0x858585
+const RED: u32 = 0xE8152D
+const CONTROL: u32 = 0x1C1C1C
+
+fn font(size: f32, line: f32, face: u8) -> ui.Font {
+    ui.Font { scale: size / 13.0, size_pt: size, face, explicit_face: true, line_height: line }
+}
+
+fn ink(mut v: ui.View<setup.Msg>, color: u32, size: f32, line: f32, face: u8) -> ui.StyleId {
+    v.style(ui.Style { color: .Some(rgb(color)), font: font(size, line, face) })
+}
+
+/// A one-line label in the middle of a button that is `h` points high.
+fn centred(size: f32, line: f32, face: u8) -> ui.Font { ui.Font { align: .Center, ..font(size, line, face) } }
+
+fn label_pad(h: f32, line: f32) -> ui.Insets { ui.Insets { left: 0.0, top: (h - line) / 2.0, right: 0.0, bottom: 0.0 } }
+
+fn gap(mut v: ui.View<setup.Msg>, key: str, h: f32) {
+    v.col(key, ui.Box { h: .Fixed { pt: h } }) { mut _v => }
+}
+
+fn headline(mut v: ui.View<setup.Msg>, title: str) {
+    gap(mut v, "above-title", 8.0)
+    v.text("title", title, ink(mut v, T1, 48.0, 80.0, ui.FACE_LIGHT))
+}
+
+fn body(mut v: ui.View<setup.Msg>, key: str, text: str, color: u32) {
+    v.text(key, text, ink(mut v, color, 14.0, 20.0, ui.FACE_REGULAR))
+}
+
+/// A full-width button with radius 12: red for the main action, dark for the other one.
+fn wide_button(mut v: ui.View<setup.Msg>, key: str, label: str, red: bool, off: bool, msg: setup.Msg) {
+    let bg = if off { CONTROL } else if red { RED } else { CONTROL }
+    let style = v.style(ui.Style {
+        radius: 12.0, focus_for: v.scope_id().child(key), bg: .Some(rgb(bg)),
+        hover_bg: .Some(rgb(if off { CONTROL } else if red { 0xF0293F } else { 0x262626 })),
+        pressed_bg: .Some(rgb(if off { CONTROL } else if red { 0xC91025 } else { 0x303030 })),
+        color: .Some(rgb(if off { T3 } else { 0xFFFFFF })),
+        font: centred(15.0, 20.0, ui.FACE_SEMIBOLD), pad: label_pad(48.0, 20.0),
+    })
+    v.button_box(key, label, .Fill, .Fixed { pt: 48.0 }, style, msg)
+}
+
+/// White warning sign with words, never colour alone.
+fn notice(mut v: ui.View<setup.Msg>, key: str, symbol: str, tint: u32, text: str) {
+    v.row(key, ui.Box { gap: 8.0, align: .Start }) { mut v =>
+        v.system_symbol("icon", symbol, 16.0, 12.0, 0u8, .Color { color: rgb(tint) })
+        v.col("words", ui.Box {}) { mut v => v.text("t", text, ink(mut v, T1, 13.0, 18.0, ui.FACE_REGULAR)) }
+    }
+}
+
+/// A long path keeps its drive and its last folders.
+fn short_path(path: str) -> str { ui.tokens.fit(path, 52, .Middle) }
+
+fn folder_field(s: setup.State, mut v: ui.View<setup.Msg>) {
+    let frame = v.style(ui.Style { bg: .Some(rgb(CONTROL)), radius: 12.0 })
+    v.row("field", ui.Box { h: .Fixed { pt: 48.0 }, align: .Center, gap: 8.0, style: frame, pad: ui.Insets { left: 16.0, top: 0.0, right: 8.0, bottom: 0.0 } }) { mut v =>
+        v.col("path", ui.Box {}) { mut v =>
+            body(mut v, "t", if s.dir.is_empty() { "Checking the folder" } else { short_path(s.dir) }, if s.checked { T1 } else { T3 })
+        }
+        // A clickable box and not a button, so the word sits on the same line as the path.
+        let change = v.style(ui.Style {
+            radius: 6.0, focus_for: v.scope_id().child("change"), bg: .Some(rgb(CONTROL)), hover_bg: .Some(rgb(0x262626)), pressed_bg: .Some(rgb(0x303030)),
+        })
+        v.col("change", ui.Box { w: .Fixed { pt: 72.0 }, h: .Fixed { pt: 32.0 }, align: .Center, justify: .Center, style: change }) { mut v =>
+            body(mut v, "t", "Change", T2)
+        }
+        v.on_click(.Change)
+        v.describe_label("Change")
+    }
+}
+
+fn admin_row(s: setup.State, mut v: ui.View<setup.Msg>) {
+    let row = v.style(ui.Style { radius: 6.0 })
+    v.row("admin", ui.Box { gap: 12.0, align: .Start, style: row, pad: ui.Insets.xy(0.0, 8.0) }) { mut v =>
+        let box = v.style(ui.Style { radius: 4.0, border_w: 1.5, border: .Some(rgb(if s.admin { RED } else { 0x707070 })) })
+        v.col("box", ui.Box { w: .Fixed { pt: 20.0 }, h: .Fixed { pt: 20.0 }, align: .Center, justify: .Center, style: box }) { mut v =>
+            if s.admin { v.system_symbol("tick", "checkmark", 16.0, 13.0, 0u8, .Color { color: rgb(RED) }) }
+        }
+        v.col("words", ui.Box { gap: 0.0 }) { mut v =>
+            body(mut v, "n", "Always run as administrator", T1)
+            let why = if s.admin { "Needed for Windows files and settings. Windows asks you each time it starts." }
+                else { "Without it, wincare can clean your own files but not Windows settings." }
+            v.text("d", why, ink(mut v, T2, 13.0, 18.0, ui.FACE_REGULAR))
+        }
+    }
+    v.on_click(.ToggleAdmin)
+    v.describe_switch(s.admin)
+    v.describe_label("Always run as administrator")
+}
+
+fn step_row(s: setup.State, n: u64, name: str, mut v: ui.View<setup.Msg>) {
+    v.row_ix(n, ui.Box { h: .Fixed { pt: 36.0 }, gap: 12.0, align: .Center }) { mut v =>
+        v.col("mark", ui.Box { w: .Fixed { pt: 20.0 }, h: .Fixed { pt: 20.0 }, align: .Center, justify: .Center }) { mut v =>
+            if s.step > n { v.system_symbol("done", "checkmark", 16.0, 13.0, 0u8, .Color { color: rgb(T3) }) }
+            if s.step == n { ui.kit.spinner(mut v, "now", 16.0, rgb(RED)) }
+        }
+        body(mut v, "name", name, if s.step == n { T1 } else { T3 })
+    }
+}
+
+fn spacer_to_bottom(mut v: ui.View<setup.Msg>) {
+    v.col("rest", ui.Box { h: .Fill }) { mut _v => }
+}
+
+fn ready_screen(s: setup.State, mut v: ui.View<setup.Msg>) {
+    headline(mut v, "Install wincare")
+    gap(mut v, "below-title", 12.0)
+    folder_field(s, mut v)
+    gap(mut v, "above-free", 8.0)
+    v.row("free", ui.Box { pad: ui.Insets { left: 16.0, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+        let text = if s.checked { "Needs ${size_text(s.need)}. ${size_text(s.free)} free." } else { "Needs ${size_text(s.need)}." }
+        v.text("t", text, ink(mut v, T3, 12.0, 16.0, ui.FACE_REGULAR))
+    }
+    gap(mut v, "below-free", 12.0)
+    admin_row(s, mut v)
+    if s.warn && s.checked {
+        notice(mut v, "warn", "exclamationmark.triangle", T1, "Other programs can change this folder. wincare runs as administrator, so Program Files is safer.")
+    }
+    spacer_to_bottom(mut v)
+    wide_button(mut v, "install", "Install", true, !s.checked || s.busy, .Install)
+}
+
+pub fn draw(s: setup.State, mut v: ui.View<setup.Msg>) {
+    let black = v.style(ui.Style { bg: .Some(rgb(0x000000)), radius: corner_radius(s.square) })
+    // The page keeps its size in the middle, so a maximized window does not stretch it.
+    v.col("root", ui.Box { h: .Fill, style: black, align: .Center, justify: .Center }) { mut v =>
+        v.col("page", ui.Box { w: .Fixed { pt: 480.0 }, h: .Fixed { pt: 400.0 } }) { mut v => page(s, mut v) }
+    }
+}
+
+fn page(s: setup.State, mut v: ui.View<setup.Msg>) {
+    if !s.logo.is_none() {
+        v.image("logo", ui.Size { w: 64.0, h: 64.0 }, s.logo)
+        v.describe_image("wincare")
+    } else {
+        gap(mut v, "logo-space", 64.0)
+    }
+    match s.screen {
+        .Ready => ready_screen(s, mut v)
+        .Installing => {
+            headline(mut v, "Installing")
+            gap(mut v, "below-title", 12.0)
+            v.col("steps", ui.Box {}) { mut v =>
+                step_row(s, 1, "Copy wincare", mut v)
+                step_row(s, 2, "Check the copy", mut v)
+                step_row(s, 3, "Add it to the Start menu", mut v)
+            }
+        }
+        .Installed => {
+            headline(mut v, "Installed")
+            gap(mut v, "below-title", 12.0)
+            body(mut v, "say", "wincare is in the Start menu. To remove it, open Installed apps in Windows Settings.", T2)
+            spacer_to_bottom(mut v)
+            wide_button(mut v, "open", "Open wincare", true, false, .Open)
+        }
+        .Problem => {
+            headline(mut v, if s.uninstall { "Not removed" } else if s.checked || s.problem == CLR_PROBLEM { "Not installed" } else { "Check the folder" })
+            gap(mut v, "below-title", 12.0)
+            notice(mut v, "why", "xmark", RED, s.problem)
+            spacer_to_bottom(mut v)
+            wide_button(mut v, "retry", "Try again", true, false, .Retry)
+        }
+        .Remove => {
+            headline(mut v, "Remove wincare?")
+            gap(mut v, "below-title", 12.0)
+            body(mut v, "say", "This removes the app, its Start menu entry and its entry in Installed apps. The original settings that wincare saved stay in %ProgramData%\\WinCare.", T2)
+            spacer_to_bottom(mut v)
+            wide_button(mut v, "cancel", "Cancel", false, false, .Cancel)
+            gap(mut v, "between", 12.0)
+            wide_button(mut v, "remove", "Remove", true, false, .Remove)
+            v.key(.Escape, ui.Mods {}, .Cancel)
+        }
+        .Removing => {
+            headline(mut v, "Removing")
+            gap(mut v, "below-title", 12.0)
+            v.col("steps", ui.Box {}) { mut v => step_row(s, s.step, "Remove wincare", mut v) }
+        }
+        .Removed => {
+            headline(mut v, "Removed")
+            gap(mut v, "below-title", 12.0)
+            body(mut v, "say", "wincare is gone from this PC. The original settings that it saved stay in %ProgramData%\\WinCare, so they can be put back later.", T2)
+            spacer_to_bottom(mut v)
+            wide_button(mut v, "close", "Close", false, false, .Cancel)
+        }
+    }
+}

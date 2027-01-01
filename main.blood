@@ -1,4 +1,4 @@
-/// WinCare's window: what it shows and what each button does. engine_run.blood starts the engine.
+/// What wincare knows and what each button does. view.blood draws it, engine_run.blood starts the engine.
 namespace wincare
 
 pub const TAB_CLEAN: u64 = 0
@@ -37,7 +37,7 @@ pub const ITEMS: [Item; 25] = [
     Item { id: "repair", tab: 1, name: "Repair Windows files", what: "Runs DISM, then System File Checker. This is a repair and not a speed-up. It can take an hour and may download files." },
     Item { id: "visualfx", tab: 1, name: "Fewer visual effects", what: "Turns off transparency and window animation. Helps slow graphics a little." },
     Item { id: "power", tab: 1, name: "High performance power plan", what: "Keeps the processor ready for work.", warn: "Uses more power. On some AMD X3D processors with two core groups, games can become slower. Not advised on a laptop." },
-    Item { id: "powerundo", tab: 1, name: "Original power plan", what: "Goes back to the plan from before WinCare, or to Balanced when none was saved." },
+    Item { id: "powerundo", tab: 1, name: "Original power plan", what: "Goes back to the plan from before wincare, or to Balanced when none was saved." },
     Item { id: "hibernate", tab: 1, name: "Turn off hibernation", what: "Deletes the hibernation file, which is often several gigabytes.", warn: "Also turns off fast startup, so a cold start can be slower.", advanced: true },
     Item { id: "reserved", tab: 1, name: "Turn off reserved storage", what: "Frees about 7 GB that Windows keeps for updates.", warn: "A Windows update can fail if the disk is full.", advanced: true },
     Item { id: "compactos", tab: 1, name: "Compress Windows files", what: "Saves disk space. Only offered when little space is free.", warn: "Do not turn off the PC while this runs. Opening files uses more processor time.", advanced: true },
@@ -64,14 +64,26 @@ pub struct Info { level: str = "", text: str = "" }
 
 @derive(Copy, Eq) pub enum Msg {
     Tab(u64)
+    Seg(u64)
+    Page(u64)
+    Wheel { to: u64, at: u64, precise: bool }
+    Open { row: u64, page: u64 }
     Toggle(u64)
     ToggleApp(u64)
+    TickAll
     Scan
     Ask
     UndoItem(u64)
     UndoApp(u64)
     Cancel
     Yes
+    PlanPage { to: u64, last: bool }
+    Choose(u64)
+    Continue
+    Skip
+    ChangeUse
+    ShowResult
+    CloseResult
     Poll
 }
 
@@ -82,6 +94,7 @@ pub struct Info { level: str = "", text: str = "" }
     Scan
     Clean { ids: str, permanent: bool }
     Undo { ids: str }
+    Save { choice: u64 }
 }
 
 @derive(Copy, Eq) pub enum Ask { None, Run, Permanent, Undo }
@@ -90,9 +103,26 @@ pub const POLL_MS: i64 = 150
 pub const MAX_QUIET: u64 = 80000 // 200 minutes without an answer. DISM and SFC may each use 90.
 pub const MAX_APPS: u64 = 200
 pub const MAX_NOTES: u64 = 60
+pub const NO_ROW: u64 = 100000 // nothing is open
+pub const APP_ROW: u64 = 100   // the row number of startup app i is APP_ROW + i
+priv const WHEEL_GAP_NS: u64 = 250000000 // a touchpad sends many small steps for one move
+
+// What the PC is for. It is saved as one word.
+pub const USE_NONE: u64 = 0
+pub const USE_GAMES: u64 = 1
+pub const USE_WORK: u64 = 2
+pub const USE_ALL: u64 = 3
+
+pub fn use_word(u: u64) -> str { if u == USE_GAMES { "games" } else if u == USE_WORK { "work" } else if u == USE_ALL { "all" } else { "" } }
+
+/// Only the exact words count.
+pub fn use_of(word: str) -> u64 { if word == "games" { USE_GAMES } else if word == "work" { USE_WORK } else if word == "all" { USE_ALL } else { USE_NONE } }
 
 pub struct State {
     tab: u64 = 0
+    seg: [u64; 4] = [0u64; 4]  // the open sub-tab of each tab
+    page: u64 = 0
+    open: u64 = 100000        // the row whose explanation is shown
     checked: [bool; 25] = [false; 25]
     rows: Vec<Row> = []
     infos: Vec<Info> = []
@@ -102,13 +132,23 @@ pub struct State {
     busy: bool = false
     changing: bool = false // the running job is a clean or an undo
     current: str = ""
+    begun: u64 = 0         // "begin" lines of the running job
     ask: Ask = .None
     plan: str = ""         // exactly the IDs that the question on screen is about
     plan_names: Vec<str> = []
+    plan_page: u64 = 0
+    plan_seen: bool = false // the last page of the plan was shown
     problem: str = ""
     ended: bool = false
     all_well: bool = false // the engine said that every item was completed
     undoing: bool = false
+    show_result: bool = false
+    has_result: bool = false
+    welcome: bool = false  // the question "What is this PC for?" is on screen
+    square: bool = true     // no rounded corners (also until the window exists)
+    choice: u64 = 3        // the marked answer on that page
+    answered: u64 = 0      // USE_NONE until the question was answered
+    wheel_at: u64 = 0
     quiet: u64 = 0
     child: u64 = 0
     pending: std.bytes.Bytes = std.bytes.Bytes.new()
@@ -121,6 +161,53 @@ pub fn State.new() -> State {
     s
 }
 
+/// The state at the start of the app: the saved answer, or the question when there is none.
+pub fn State.start(saved: u64) -> State {
+    let s = State.new()
+    if saved == USE_NONE { s.welcome = true } else { set_use(mut s, saved) }
+    s
+}
+
+/// Whether the answer starts with this item ticked. An item with a warning is never ticked.
+fn start_tick(choice: u64, i: u64) -> bool {
+    let id = ITEMS[i].id
+    if !ITEMS[i].warn.is_empty() || ITEMS[i].advanced { return false }
+    if choice == USE_GAMES && id == "shader" { return false }
+    if choice == USE_WORK && (id == "browser" || id == "thumbs") { return false }
+    if (choice == USE_GAMES || choice == USE_WORK) && id == "trim" { return true }
+    ITEMS[i].tick
+}
+
+/// Sets the start ticks for the answer. It starts nothing.
+pub fn set_use(mut s: State, choice: u64) {
+    if use_word(choice).is_empty() { return }
+    s.answered = choice
+    s.choice = choice
+    for i in 0..N {
+        let t = start_tick(choice, i)
+        // An item that the last scan did not offer stays unticked.
+        s.checked[i] = t && (ITEMS[i].tick || s.rows[i].st is .Idle || can_run(s, i))
+    }
+}
+
+/// The order of the Health list: warnings first, then what matters for this PC, then the rest.
+pub fn health_order(s: State) -> Vec<u64> {
+    let first: Vec<str> = if s.answered == USE_GAMES { ["hags", "gamemode", "windowedgames"] } else if s.answered == USE_WORK { ["diskhealth", "memory", "restorespace"] } else { [] }
+    let ranked: Vec<u64> = []
+    for id in first { for i in 0..H { if HEALTH[i].0 == id { ranked.push(i) } } }
+    for i in 0..H { if !ranked.contains(i) { ranked.push(i) } }
+    let out: Vec<u64> = []
+    for i in ranked { if s.infos[i].level == "warn" { out.push(i) } }
+    for i in ranked { if s.infos[i].level != "warn" { out.push(i) } }
+    out
+}
+
+pub fn warnings(s: State) -> u64 {
+    let n: u64 = 0
+    for i in 0..H { if s.infos[i].level == "warn" { n += 1 } }
+    n
+}
+
 pub fn item_index(id: str) -> u64 {
     for i in 0..N { if ITEMS[i].id == id { return i } }
     N
@@ -128,6 +215,67 @@ pub fn item_index(id: str) -> u64 {
 
 /// Only items that the last scan offered can be ticked and run.
 pub fn can_run(s: State, i: u64) -> bool { s.rows[i].st is .Ready | .Partial | .Failed | .Done }
+
+/// Which sub-tab of its tab an item is on.
+pub fn seg_of(i: u64) -> u64 {
+    if ITEMS[i].tab == TAB_CLEAN { if ITEMS[i].id == "recycle" || ITEMS[i].id == "component" || ITEMS[i].id == "windowsold" { 1 } else { 0 } }
+    else { if ITEMS[i].advanced { 1 } else { 0 } }
+}
+
+/// The items of the open list, over all its pages.
+pub fn list_items(s: State) -> Vec<u64> {
+    let out: Vec<u64> = []
+    if s.tab == TAB_CLEAN || s.tab == TAB_OPTIMIZE {
+        // What is permanent stands first.
+        for rank in 0..2u64 {
+            for i in 0..N {
+                let permanent = ITEMS[i].id == "recycle" || ITEMS[i].id == "windowsold"
+                if ITEMS[i].tab == s.tab && seg_of(i) == s.seg[s.tab] && permanent == (rank == 0) { out.push(i) }
+            }
+        }
+    }
+    out
+}
+
+pub fn is_plan(i: u64) -> bool { ITEMS[i].id == "power" || ITEMS[i].id == "powerundo" || ITEMS[i].id == "ultimate" }
+
+/// What the tick-all button of the open list does: 0 it is hidden, 1 "Tick all", 2 "Untick all".
+/// Power plans exclude each other, so they are never ticked by it.
+pub fn tick_all_kind(s: State) -> u64 {
+    if !s.scanned || s.busy { return 0 }
+    let any = false
+    let free = false
+    if s.tab == TAB_STARTUP {
+        for a in s.apps { if a.st == "on" { any = true; if !a.tick { free = true } } }
+    } else {
+        for i in list_items(s) {
+            if !can_run(s, i) { continue }
+            if s.checked[i] { any = true }
+            if !is_plan(i) { any = true; if !s.checked[i] { free = true } }
+        }
+    }
+    if free { 1 } else if any && anything_ticked(s) { 2 } else { 0 }
+}
+
+fn anything_ticked(s: State) -> bool {
+    if s.tab == TAB_STARTUP {
+        for a in s.apps { if a.tick && a.st == "on" { return true } }
+    } else {
+        for i in list_items(s) { if s.checked[i] && can_run(s, i) { return true } }
+    }
+    false
+}
+
+fn tick_all(mut s: State) {
+    let kind = tick_all_kind(s)
+    if kind == 0 { return }
+    let on = kind == 1
+    if s.tab == TAB_STARTUP {
+        for i in 0..s.apps.len() { if s.apps[i].st == "on" { s.apps[i].tick = on } }
+    } else {
+        for i in list_items(s) { if can_run(s, i) && !(on && is_plan(i)) { s.checked[i] = on } }
+    }
+}
 
 /// IDs and names of the ticked things on the open tab.
 pub fn selection(s: State) -> (str, Vec<str>) {
@@ -178,13 +326,16 @@ fn state_of(word: str) -> St {
 
 fn add_note(mut s: State, move text: str) { if s.notes.len() < MAX_NOTES { s.notes.push(move text) } }
 
-/// Takes one line from the engine. Unknown or broken lines are ignored.
 pub fn apply_line(mut s: State, line: str) {
     let p = line.trim().split("|")
     let n = p.len()
     if n == 0 { return }
     match p[0] {
-        "begin" => if n == 2 { s.current = p[1].clone() }
+        "begin" => if n == 2 {
+            s.current = p[1].clone()
+            // While it changes things only the planned items count.
+            if !s.changing || s.plan.split(",").contains(p[1]) { s.begun += 1 }
+        }
         "item" => {
             if n != 7 { return }
             let i = item_index(p[1])
@@ -243,6 +394,7 @@ pub fn finish(mut s: State) {
         if i < N && s.changing { s.rows[i].st = .Failed }
     }
     if !s.changing && s.problem.is_empty() { s.scanned = true }
+    if s.changing { s.show_result = true; s.has_result = true; s.page = 0; s.open = NO_ROW }
 }
 
 fn begin(mut s: State, changing: bool) {
@@ -256,60 +408,104 @@ fn begin(mut s: State, changing: bool) {
     s.quiet = 0
     s.problem = ""
     s.current = ""
+    s.begun = 0
     s.notes.clear()
     s.pending.clear()
+    s.show_result = false
+    s.has_result = false
+    s.page = 0
+    s.open = NO_ROW
     if !changing { s.apps.clear(); s.scanned = false }
+}
+
+fn ask(mut s: State, what: Ask) {
+    s.ask = what
+    s.plan_page = 0
+    s.plan_seen = false
 }
 
 fn ask_undo(mut s: State, move id: str, name: str) {
     s.plan = move id
     s.plan_names = ["Put back the original: $name"]
-    s.ask = .Undo
+    ask(mut s, .Undo)
 }
 
 /// Changes the state for one message and says what has to happen outside.
 pub fn update(mut s: State, msg: Msg) -> Act {
     if msg is .Poll { return .Poll }
-    if let_tab(msg) is .Some(t) {
-        if s.ask is .None { s.tab = t }
+    // A question is on screen: only its own buttons and pages work.
+    if !(s.ask is .None) {
+        match msg {
+            .Cancel => { s.ask = .None; return .None }
+            .PlanPage { to, last } => { s.plan_page = to; if last { s.plan_seen = true }; return .None }
+            .Yes => ()
+            _ => return .None
+        }
+    } else if s.welcome {
+        match msg {
+            .Choose(u) => if !use_word(u).is_empty() { s.choice = u }
+            .Continue => {
+                set_use(mut s, s.choice)
+                s.welcome = false
+                return .Save { choice: s.choice }
+            }
+            .Skip => {
+                s.welcome = false
+                if s.answered == USE_NONE { set_use(mut s, USE_ALL); return .Save { choice: USE_ALL } }
+            }
+            _ => ()
+        }
         return .None
+    }
+    // Looking around works while the engine runs.
+    match msg {
+        .Tab(t) => { if t < 4 { s.tab = t; s.page = 0; s.open = NO_ROW; s.show_result = false }; return .None }
+        .Seg(g) => { if g < 2 { s.seg[s.tab] = g; s.page = 0; s.open = NO_ROW }; return .None }
+        .Page(p) => { s.page = p; s.open = NO_ROW; return .None }
+        .Wheel { to, at, precise } => {
+            if precise && at < s.wheel_at + WHEEL_GAP_NS { return .None }
+            s.wheel_at = at; s.page = to; s.open = NO_ROW
+            return .None
+        }
+        .Open { row, page } => { s.open = if s.open == row { NO_ROW } else { row }; s.page = page; return .None }
+        .ShowResult => { if s.has_result || s.notes.len() > 0 { s.show_result = true; s.page = 0 }; return .None }
+        .CloseResult => { s.show_result = false; s.page = 0; return .None }
+        _ => ()
     }
     if s.busy { return .None }
     match msg {
-        .Toggle(i) => if s.ask is .None && i < N && (can_run(s, i) || s.rows[i].st is .Idle) {
+        .Toggle(i) => if i < N && (can_run(s, i) || s.rows[i].st is .Idle) {
             s.checked[i] = !s.checked[i]
             // Only one power plan at a time.
             if s.checked[i] && is_plan(i) { for k in 0..N { if k != i && is_plan(k) { s.checked[k] = false } } }
         }
-        .ToggleApp(i) => if s.ask is .None && i < s.apps.len() && s.apps[i].st == "on" { s.apps[i].tick = !s.apps[i].tick }
+        .ToggleApp(i) => if i < s.apps.len() && s.apps[i].st == "on" { s.apps[i].tick = !s.apps[i].tick }
+        .TickAll => tick_all(mut s)
+        .ChangeUse => { s.welcome = true; s.choice = if s.answered == USE_NONE { USE_ALL } else { s.answered } }
         .Scan => if s.ask is .None { begin(mut s, false); return .Scan }
         .Ask => if s.ask is .None && s.scanned {
             let (ids, names) = selection(s)
-            if !ids.is_empty() { s.plan = move ids; s.plan_names = move names; s.ask = .Run }
+            if !ids.is_empty() { s.plan = move ids; s.plan_names = move names; ask(mut s, .Run) }
         }
         .UndoItem(i) => if s.ask is .None && i < N && s.rows[i].undo { ask_undo(mut s, ITEMS[i].id.clone(), ITEMS[i].name) }
         .UndoApp(i) => if s.ask is .None && i < s.apps.len() && s.apps[i].undo {
             let name = s.apps[i].name.clone()
             ask_undo(mut s, "startup:${s.apps[i].hash}", name)
         }
-        .Cancel => s.ask = .None
         .Yes => match s.ask {
             .None => ()
             .Run => {
-                if has_windows_old(s.plan) { s.ask = .Permanent; return .None }
+                if has_windows_old(s.plan) { ask(mut s, .Permanent); return .None }
                 begin(mut s, true)
                 return .Clean { ids: s.plan.clone(), permanent: false }
             }
             .Permanent => { begin(mut s, true); return .Clean { ids: s.plan.clone(), permanent: true } }
             .Undo => { begin(mut s, true); s.undoing = true; return .Undo { ids: s.plan.clone() } }
         }
-        .Tab(_) | .Poll => ()
+        _ => ()
     }
     .None
 }
-
-fn let_tab(msg: Msg) -> Option<u64> { match msg { .Tab(t) => .Some(t), _ => .None } }
-fn is_plan(i: u64) -> bool { ITEMS[i].id == "power" || ITEMS[i].id == "powerundo" || ITEMS[i].id == "ultimate" }
 
 pub fn human(bytes: u64) -> str {
     if bytes >= 1073741824 {
@@ -329,13 +525,13 @@ pub fn describe(s: State, i: u64) -> str {
     let size = human(r.bytes)
     match r.st {
         .Idle => ""
-        .Ready => if ITEMS[i].sized { size } else if r.undo { "changed before" } else { "available" }
-        .Active => "already set"
-        .Done => if ITEMS[i].sized { "freed $size" } else { "done" }
-        .Partial => if !ITEMS[i].sized { "not complete" } else if r.ran { "freed $size, some skipped" } else { "at least $size" }
-        .Admin => "needs admin"
-        .NotOffered => "not offered"
-        .Failed => "failed"
+        .Ready => if ITEMS[i].sized { size } else if ITEMS[i].tab == TAB_CLEAN { "Size not known" } else if r.undo { "Changed before" } else { "Available" }
+        .Active => if r.undo { "Changed" } else { "Already set" }
+        .Done => if ITEMS[i].sized { "Freed $size" } else { "Done" }
+        .Partial => if !ITEMS[i].sized { "Not complete" } else if r.ran { "Freed $size, some skipped" } else { "At least $size" }
+        .Admin => "Needs admin"
+        .NotOffered => "Not offered"
+        .Failed => "Failed"
     }
 }
 
@@ -361,162 +557,64 @@ pub fn outcome(s: State) -> (u64, u64, u64) {
     (failed, refused, partly)
 }
 
-pub fn status_line(s: State) -> str {
-    if s.busy {
-        let now = if s.current.is_empty() { "" } else { ": ${name_of(s.current)}" }
-        return if s.changing { "Working$now. This can take a long time. Do not turn off the PC." } else { "Scanning$now" }
-    }
-    if !s.problem.is_empty() { return s.problem.clone() }
+/// Bytes that the engine reported as freed in the last job.
+pub fn freed_bytes(s: State) -> u64 {
     let freed: u64 = 0
-    let can: u64 = 0
     for i in 0..N {
         let r = s.rows[i]
         if r.now && r.st is .Done | .Partial { freed += r.bytes }
-        if s.checked[i] && ITEMS[i].tab == TAB_CLEAN && can_run(s, i) && !r.ran { can += r.bytes }
     }
-    if s.changing {
-        let (failed, refused, partly) = outcome(s)
-        let text = if failed + refused > 0 || (!s.all_well && partly == 0) { "Finished with problems. Freed ${human(freed)}." } else { "Finished. Freed ${human(freed)}." }
-        if failed > 0 { text.push(" $failed failed.") }
-        if refused > 0 { text.push(" $refused not done, because Windows or your account does not allow it.") }
-        if partly > 0 { text.push(" $partly only partly done.") }
-        if !s.all_well { text.push(" See the messages.") }
-        return text
-    }
-    if !s.scanned { return "Press Scan. A scan only looks. It never deletes or changes anything." }
-    "Scan finished. The ticked items on the Clean tab can free about ${human(can)}."
+    freed
 }
 
-fn notes_view(s: State, mut v: ui.View<Msg>, warn: ui.StyleId) {
-    if s.notes.len() == 0 { return }
-    v.col("notes", ui.Box { gap: 4.0 }) { mut v =>
-        for i in 0..s.notes.len() {
-            v.row_ix(i, ui.Box {}) { mut v => v.text("t", s.notes[i], warn) }
-        }
-    }
+/// How the last change ended, without the freed size.
+pub fn result_words(s: State) -> str {
+    let (failed, refused, partly) = outcome(s)
+    let text = if failed + refused > 0 || (!s.all_well && partly == 0) { "Finished with problems." } else { "Finished." }
+    if failed > 0 { text.push(" $failed failed.") }
+    if refused > 0 { text.push(" $refused not done, because Windows or your account does not allow it.") }
+    if partly > 0 { text.push(" $partly only partly done.") }
+    if !s.all_well && s.notes.len() > 0 { text.push(" See the messages.") }
+    text
 }
 
-fn item_view(s: State, i: u64, mut v: ui.View<Msg>, muted: ui.StyleId, warn: ui.StyleId) {
-    let r = s.rows[i]
-    v.col(ITEMS[i].id, ui.Box { gap: 2.0 }) { mut v =>
-        v.row("head", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
-            if r.st is .Idle || can_run(s, i) {
-                let mark: ui.kit.CheckState = if s.checked[i] { .Checked } else { .Unchecked }
-                ui.kit.checkbox(mut v, "c", ITEMS[i].name, mark, .Toggle(i), .Dark)
-            } else {
-                v.row("off", ui.Box { pad: ui.Insets.xy(24.0, 4.0) }) { mut v => v.text("name", ITEMS[i].name, muted) }
-            }
-            v.text("v", describe(s, i), muted)
-            if r.undo { ui.kit.button(mut v, "undo", "Undo", ui.kit.ButtonStyle { size: .Sm, disabled: s.busy }, .Dark, .UndoItem(i)) }
-        }
-        v.col("more", ui.Box { gap: 2.0, pad: ui.Insets { left: 24.0, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
-            v.text("what", ITEMS[i].what, muted)
-            if !ITEMS[i].warn.is_empty() { v.text("warn", ITEMS[i].warn, warn) }
-            if !r.detail.is_empty() { v.text("detail", r.detail, ui.StyleId.none()) }
+fn run_window() -> u8 needs { std.sys.Process, WinDir, Reg, UseReg, CornerSys, ui.WindowHost } {
+    let r = ui.app.Runner.open<ui.app.Main, Msg>()
+    defer r.close()
+    let s = State.start(saved_use())
+    let spec = ui.app.WindowSpec {
+        kind: .Standard { initial_size: ui.Size { w: 960.0, h: 640.0 }, min: .Some(ui.Size { w: 720.0, h: 440.0 }), toolbar: .Unified {} }
+    }
+    let cut: u64 = 0
+    while r.next(mut s,
+        |_s, mut sh| { sh.window_with(ui.app.MAIN, "wincare", spec) },
+        |_id, s, mut v| { draw(s, mut v) },
+        |mut s, move msg, mut cmds| {
+            let before = s.ask
+            let act = update(mut s, msg)
+            focus_after(before, s, mut cmds)
+            perform(mut s, act, mut cmds)
+        }) {
+        let square = keep_corners(r.window_handle(ui.app.MAIN), mut cut)
+        if square != s.square {
+            s.square = square
+            r.invalidate(ui.app.MAIN)
+            r.wake_now()
         }
     }
+    if r.open_error_count() > 0 { 2 } else { 0 }
 }
 
-fn app_view(s: State, i: u64, mut v: ui.View<Msg>, muted: ui.StyleId) {
-    let a = s.apps[i]
-    v.col_ix(i, ui.Box { gap: 2.0 }) { mut v =>
-        v.row("head", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
-            if a.st == "on" {
-                let mark: ui.kit.CheckState = if a.tick { .Checked } else { .Unchecked }
-                ui.kit.checkbox(mut v, "c", a.name, mark, .ToggleApp(i), .Dark)
-            } else {
-                v.row("off", ui.Box { pad: ui.Insets.xy(24.0, 4.0) }) { mut v => v.text("name", a.name, muted) }
-            }
-            v.text("v", if a.st == "on" { "starts" } else if a.st == "off" { "off" } else { "unknown state" }, muted)
-            if a.undo { ui.kit.button(mut v, "undo", "Undo", ui.kit.ButtonStyle { size: .Sm, disabled: s.busy }, .Dark, .UndoApp(i)) }
-        }
-        v.col("more", ui.Box { pad: ui.Insets { left: 24.0, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
-            v.text("cmd", "${a.place}: ${a.cmd}", muted)
-        }
-    }
-}
-
-fn ask_view(s: State, mut v: ui.View<Msg>, big: ui.StyleId, warn: ui.StyleId) {
-    let title = match s.ask {
-        .Permanent => "Delete the previous Windows version forever?"
-        .Undo => "Undo this change?"
-        _ => "Run exactly these items?"
-    }
-    v.text("q", title, big)
-    if s.ask is .Permanent {
-        v.text("perm", "This is the second question, because it is permanent. Windows.old will be deleted. You cannot go back to the previous Windows version, and every file in that folder is lost. All other items that you chose run too.", warn)
-    }
-    v.col("plan", ui.Box { gap: 6.0 }) { mut v =>
-        for i in 0..s.plan_names.len() {
-            v.row_ix(i, ui.Box {}) { mut v => v.text("n", "- ${s.plan_names[i]}", ui.StyleId.none()) }
-        }
-    }
-    if s.ask is .Run {
-        v.text("hint", if s.tab == TAB_CLEAN { "Deleted files do not go to the Recycle Bin. You cannot get them back." } else { "WinCare first tries to make a restore point when a setting changes. Changed settings get an Undo button." }, warn)
-    }
-}
-
-pub fn draw(s: State, mut v: ui.View<Msg>) {
-    let t = ui.Theme.dark()
-    let root = v.style(ui.Style { bg: .Some(t.bg), pad: ui.Insets.all(16.0) })
-    let big = v.style(ui.Style { font: ui.Font.sized(18.0, ui.FACE_SEMIBOLD) })
-    let muted = v.style(ui.Style { color: .Some(t.muted) })
-    let warn = v.style(ui.Style { color: .Some(ui.Color.from_rgb(0xE8B04A, 1.0)) })
-    let asking = !(s.ask is .None)
-    v.col("root", ui.Box { h: .Fill, gap: 10.0, style: root }) { mut v =>
-        v.text("title", "WinCare", big)
-        v.text("status", status_line(s), if s.problem.is_empty() || s.busy { muted } else { warn })
-        if !asking { ui.kit.tabs(mut v, "tabs", ["Clean", "Optimize", "Startup", "Health"], s.tab, .Underline, .Dark, |i| Msg.Tab(i)) }
-        v.scroll(if asking { "ask" } else if s.tab == TAB_CLEAN { "clean" } else if s.tab == TAB_OPTIMIZE { "optimize" } else if s.tab == TAB_STARTUP { "startup" } else { "health" }, ui.Box { h: .Fill }) { mut v =>
-            v.col("list", ui.Box { gap: 12.0, pad: ui.Insets { left: 0.0, top: 4.0, right: 14.0, bottom: 8.0 } }) { mut v =>
-                if asking {
-                    ask_view(s, mut v, big, warn)
-                } else {
-                    notes_view(s, mut v, warn)
-                    if s.tab == TAB_STARTUP {
-                        v.text("about", "Programs that start when you sign in. Tick the ones that you want to turn off. Keep security, driver and accessibility programs on.", warn)
-                        if s.apps.len() == 0 { v.text("none", if s.scanned { "No startup programs were found." } else { "Press Scan to see the list." }, muted) }
-                        for i in 0..s.apps.len() { app_view(s, i, mut v, muted) }
-                    } else if s.tab == TAB_HEALTH {
-                        v.text("about", "WinCare only reads these values. It never changes them.", muted)
-                        for i in 0..H {
-                            v.col(HEALTH[i].0, ui.Box { gap: 2.0 }) { mut v =>
-                                v.text("name", HEALTH[i].1, ui.StyleId.none())
-                                v.text("t", if s.infos[i].text.is_empty() { "Press Scan to read this." } else { s.infos[i].text }, if s.infos[i].level == "warn" { warn } else { muted })
-                            }
-                        }
-                    } else {
-                        for i in 0..N { if ITEMS[i].tab == s.tab && !ITEMS[i].advanced { item_view(s, i, mut v, muted, warn) } }
-                        v.text("adv", "Advanced: read the warning before you tick one of these", big)
-                        for i in 0..N { if ITEMS[i].tab == s.tab && ITEMS[i].advanced { item_view(s, i, mut v, muted, warn) } }
-                    }
-                }
-            }
-        }
-        v.row("actions", ui.Box { gap: 10.0 }) { mut v =>
-            if asking {
-                let yes = match s.ask { .Permanent => "Yes, delete it forever", .Undo => "Yes, undo", _ => "Yes, run these" }
-                ui.kit.button(mut v, "yes", yes, ui.kit.ButtonStyle { kind: .Danger }, .Dark, .Yes)
-                ui.kit.button(mut v, "no", "Cancel", ui.kit.ButtonStyle {}, .Dark, .Cancel)
-            } else {
-                ui.kit.button(mut v, "scan", "Scan", ui.kit.ButtonStyle { kind: .Primary, disabled: s.busy }, .Dark, .Scan)
-                if s.tab != TAB_HEALTH {
-                    let (ids, _names) = selection(s)
-                    let label = if s.tab == TAB_CLEAN { "Clean ticked items" } else if s.tab == TAB_OPTIMIZE { "Run ticked items" } else { "Turn off ticked apps" }
-                    ui.kit.button(mut v, "run", label, ui.kit.ButtonStyle { disabled: s.busy || !s.scanned || ids.is_empty() }, .Dark, .Ask)
-                }
-            }
-        }
-    }
+/// A new question puts the focus on Cancel. A closed one gives it back to the run button.
+pub fn focus_after(before: Ask, s: State, mut cmds: ui.Cmds<Msg>) {
+    if s.ask == before { return }
+    if !(s.ask is .None) { cmds.focus(ui.key("root").child("ask").child("acts").child("no")) }
+    else if !s.busy { cmds.focus(ui.key("root").child("app").child("main").child("head").child("pos").child("acts").child("run")) }
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, WinDir, WinStart, Reg } {
+    provide { std.sys.Host, WinDir, WinStart, Reg, UseReg } {
         if !start_is_safe() { return 3 }
-        provide { ui.WindowHost } {
-            ui.app.run("WinCare", 640.0, 680.0, State.new(), draw, |mut s, move msg, mut cmds| {
-                perform(mut s, update(mut s, msg), mut cmds)
-            })
-        }
+        provide { CornerSys, ui.WindowHost } { run_window() }
     }
 }

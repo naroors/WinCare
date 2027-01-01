@@ -1,0 +1,191 @@
+namespace setup
+
+fn ready() -> setup.State {
+    let s = State.start(false)
+    apply_line(mut s, r"dir|C:\Program Files\wincare")
+    apply_line(mut s, "free|442381631488")
+    apply_line(mut s, "warn|0")
+    apply_line(mut s, "ok")
+    s
+}
+
+test "the window starts without extra instructions or test variables" {
+    assert start_problem(false, ["Path", "BLOOD_UI_FORCE_WARP"]).is_empty()
+    assert !start_problem(true, ["Path"]).is_empty()
+    assert !start_problem(false, ["Blood_Anything"]).is_empty()
+}
+
+test "uninstall.exe is known by its name" {
+    assert is_uninstaller(r"C:\Program Files\wincare\Uninstall.EXE")
+    assert !is_uninstaller(r"C:\Users\x\Downloads\wincare-setup.exe")
+    assert !is_uninstaller(r"C:\x\notuninstall.exe")
+}
+
+test "install needs a checked folder and happens once" {
+    let s = State.start(false)
+    assert update(mut s, .Install) == .None
+    s = ready()
+    assert s.admin
+    assert update(mut s, .ToggleAdmin) == .None
+    assert !s.admin
+    assert update(mut s, .Install) == .Install
+    assert s.screen == .Installing
+    assert update(mut s, .Install) == .None
+}
+
+test "lines move the window through install" {
+    let s = ready()
+    assert s.free == 442381631488
+    let _ = update(mut s, .Install)
+    s.busy = true
+    s.pending.push_str("step|2\nstep|3\ninsta")
+    take_lines(mut s)
+    assert s.step == 3
+    assert s.screen == .Installing
+    assert update(mut s, .Change) == .None
+    s.pending.push_str("lled|C:\\menu\\wincare.lnk\r\n")
+    take_lines(mut s)
+    finish(mut s)
+    assert s.screen == .Installed
+    assert s.link == r"C:\menu\wincare.lnk"
+    assert update(mut s, .Open) == .Open
+}
+
+test "the window cannot be closed while it installs" {
+    let s = ready()
+    s.busy = true
+    assert update(mut s, .Close) == .Quit   // still checking the folder
+    s.busy = false
+    let _ = update(mut s, .Install)
+    s.busy = true
+    assert update(mut s, .Close) == .None
+    finish(mut s)
+    assert update(mut s, .Close) == .Quit
+}
+
+test "a script that stops early is an error, and try again checks again" {
+    let s = ready()
+    let _ = update(mut s, .Install)
+    s.busy = true
+    finish(mut s)
+    assert s.screen == .Problem
+    assert !s.problem.is_empty()
+    assert update(mut s, .Retry) == .Probe
+    assert s.screen == .Ready
+    assert !s.checked
+}
+
+test "a refused folder keeps the earlier one" {
+    let s = ready()
+    s.picked = r"C:\Windows"
+    s.checked = false
+    apply_line(mut s, "problem|wincare cannot be installed in the Windows folder.")
+    assert s.screen == .Problem
+    let _ = update(mut s, .Retry)
+    assert s.picked.is_empty()
+    assert s.dir == r"C:\Program Files\wincare"
+}
+
+test "remove and cancel" {
+    let s = State.start(true)
+    assert s.screen == .Remove
+    assert s.focus_cancel
+    assert update(mut s, .Cancel) == .Quit
+    assert update(mut s, .Remove) == .Uninstall
+    apply_line(mut s, "removed")
+    assert s.screen == .Removed
+}
+
+test "sizes" {
+    assert size_text(412 * 1073741824) == "412 GB"
+    assert size_text(3 * 1073741824 + 536870912) == "3.5 GB"
+    assert size_text(2000000) == "2 MB"
+}
+
+test "paths go to the script as variables, never in its text" {
+    let env = child_env(r"C:\Windows\System32", r"D:\a $x 'y'\wincare", "", false, true, r"C:\s.exe")
+    assert env.contains("WCS_WARNED=1")
+    assert env.contains(r"WCS_DIR=D:\a $x 'y'\wincare")
+    assert env.contains("WCS_ADMIN=0")
+    assert env.contains(r"SystemRoot=C:\Windows")
+}
+
+test "the .NET setting stops every child before it starts" {
+    provide { std.sys.Host, setup.Win } {
+        for action in ["probe", "install", "uninstall"] {
+            let s = ready()
+            // A value that every account has stands in for AssemblyPath.
+            run_guarded(mut s, action, "Environment", ["TEMP"])
+            assert s.screen == .Problem
+            assert s.problem == CLR_PROBLEM
+            assert !s.busy
+            assert s.child == 0
+        }
+    }
+}
+
+test "the uninstaller moves to a new name outside its folder" {
+    assert retired_path(r"C:\Program Files\wincare\uninstall.exe", r"C:\Windows", 3u32) == r"C:\Windows\Temp\wincare-removed-3.tmp"
+    assert retired_path(r"D:\Apps\wincare\uninstall.exe", r"C:\Windows", 0u32) == r"D:\wincare-removed-0.tmp"
+}
+
+test "moving it leaves no folder behind, and keeps a folder with other files" {
+    provide { std.sys.Host, setup.Win } {
+        let temp = std.sys.Env.var("TEMP") ?? ""
+        assert !temp.is_empty()
+        let root = "$temp\\wincare-move-test"
+        // The fixture stands in for the Windows folder, so the file goes to its Temp folder.
+        let empty = "$root\\empty"
+        let full = "$root\\full"
+        std.sys.Fs.make_dir_all("$root\\Temp")?
+        std.sys.Fs.make_dir_all(empty)?
+        std.sys.Fs.make_dir_all(full)?
+        std.sys.Fs.write("$empty\\uninstall.exe", std.bytes.of_str("a"))?
+        std.sys.Fs.write("$full\\uninstall.exe", std.bytes.of_str("b"))?
+        std.sys.Fs.write("$full\\mine.txt", std.bytes.of_str("c"))?
+        let first = move_aside("$empty\\uninstall.exe", root)
+        let second = move_aside("$full\\uninstall.exe", root)
+        assert !first.is_empty() && !second.is_empty() && first != second
+        assert !std.sys.Fs.exists(empty)?
+        assert std.sys.Fs.exists("$full\\mine.txt")?
+        assert std.sys.Fs.read(first)?.len() == 1
+        // Installed again: the new uninstaller is another file than the one that waits for deletion.
+        std.sys.Fs.make_dir_all(empty)?
+        std.sys.Fs.write("$empty\\uninstall.exe", std.bytes.of_str("new"))?
+        assert std.sys.Fs.read(first)?.len() == 1
+        for f in [first, second, "$empty\\uninstall.exe", "$full\\mine.txt"] { std.sys.Fs.remove(f)? }
+        for d in [empty, full, "$root\\Temp", root] { std.sys.Fs.remove(d)? }
+    }
+}
+
+priv struct Rig {
+    s: setup.State
+    act: setup.Act = .None
+}
+
+/// Presses the control at `path` in the drawn window, without a real one. Says if it was there.
+priv fn press(mut r: Rig, path: [str]) -> bool {
+    let id = ui.key("root")
+    for p in path { id = id.child(p) }
+    let w: ui.Scene<setup.Msg> = ui.Scene.open<setup.Msg>(1024, 560.0, 480.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(r, mut sh, ui.OutlineText {}, |r, mut v| { draw(r.s, mut v) })
+    let found = w.rect_of(id) is .Some(_)
+    w.input_with(mut r, .Activate { id }, |r, mut v| { draw(r.s, mut v) }, |mut r, move msg, move cmds| {
+        r.act = update(mut r.s, msg)
+        move cmds
+    })
+    found
+}
+
+test "the controls are where the program looks for them" {
+    let r = Rig { s: ready() }
+    assert press(mut r, ["page", "field", "change"])
+    assert r.act == .Pick
+    assert press(mut r, ["page", "install"])
+    assert r.act == .Install
+    // The focus for Cancel is set by this path (main.blood).
+    let u = Rig { s: State.start(true) }
+    assert press(mut u, ["page", "cancel"])
+    assert u.act == .Quit
+}

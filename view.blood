@@ -1,0 +1,1092 @@
+/// The window: black, a text rail, one big figure, rows. Sizes are in points and come from
+/// docs/design/mockup.html. Nothing scrolls, because the keyboard cannot scroll: lists are paged,
+/// and every text is wrapped here so that the height of a row is known before it is drawn.
+namespace wincare
+
+priv const BAR_H: f32 = 32.0   // title bar: only the host's window buttons are there
+priv const RAIL_W: f32 = 184.0
+priv const PAGER_H: f32 = 48.0
+
+// Text colours.
+priv const WHITE: u32 = 0xFAFAFAu32
+priv const GREY: u32 = 0xA6A6A6u32
+priv const DIM: u32 = 0x858585u32
+priv const RED: u32 = 0xE8152Du32
+priv const CONTROL: u32 = 0x1C1C1Cu32
+priv const EDGE: u32 = 0x707070u32
+priv const REST: u32 = 0x2E2E2Eu32
+
+// Button kinds.
+priv const CTL: u8 = 0u8
+priv const GO: u8 = 1u8
+priv const TXT: u8 = 2u8
+priv const SMALL: u8 = 3u8
+
+// What stands left of a row.
+priv const NO_MARK: u8 = 0u8
+priv const BLANK: u8 = 1u8
+priv const BOX: u8 = 2u8
+priv const ICON: u8 = 3u8
+priv const SPIN: u8 = 4u8
+
+// A line under a name.
+priv const PLAIN: u8 = 0u8
+priv const WARN: u8 = 1u8   // with the triangle
+priv const PERM: u8 = 2u8   // with the bin
+priv const GOES_ON: u8 = 3u8   // the warning goes on
+
+priv struct Line { text: str, kind: u8 = 0u8 }
+
+priv struct RowSpec {
+    key: str
+    mark: u8 = 0u8
+    on: bool = false
+    icon: str = ""
+    red_icon: bool = false
+    toggle: Option<Msg> = .None
+    label: str = ""
+    name: Vec<str> = []
+    dim: bool = false
+    value: str = ""
+    tone: u32 = 0xA6A6A6u32
+    undo: Option<Msg> = .None
+    row: u64 = 100000          // which row its arrow opens
+    arrow: bool = false
+    open: bool = false
+    lines: Vec<Line> = []
+    health: bool = false
+    bright: bool = false       // a health text that needs attention
+    top: f32 = 0.0             // space above
+}
+
+priv struct Btn { key: str, label: str, kind: u8, msg: Msg, on: bool = true }
+
+/// One page of the window: the head, then a list.
+priv struct Screen {
+    title: str = ""
+    unit: str = ""              // "GB" behind a big figure
+    figure: bool = false
+    red: bool = false
+    say: Vec<str> = []
+    say_icon: str = ""
+    say_white: bool = false
+    side: str = ""              // grey text right of the sentence
+    strip: Vec<(u64, bool)> = []
+    tabs: Vec<str> = []
+    tick: u64 = 0
+    label: str = ""             // a quiet row name where there are no sub-tabs
+    rows: Vec<RowSpec> = []
+    gap: f32 = 8.0
+    buttons: Vec<Btn> = []
+}
+
+priv fn rgb(c: u32) -> ui.Color { ui.Color.from_rgb(c, 1.0) }
+
+priv fn font(pt: f32, face: u8) -> ui.Font { ui.Font { scale: pt / 13.0, size_pt: pt, face, explicit_face: true } }
+
+priv fn ink(mut v: ui.View<Msg>, color: u32, pt: f32, face: u8) -> ui.StyleId { v.style(ui.Style { color: .Some(rgb(color)), font: font(pt, face) }) }
+
+priv fn width_of(mut v: ui.View<Msg>, text: str, pt: f32, face: u8) -> f32 { v.measure_text(text, font(pt, face)) }
+
+/// Breaks a text into lines that fit. A word that is too long, such as a path, is cut.
+/// Only single words are measured. The UI library measures a new text one drawing pass later and
+/// guesses a wider value until then, so measuring ever longer beginnings of lines broke them early.
+fn wrap(mut v: ui.View<Msg>, text: str, pt: f32, face: u8, width: f32) -> Vec<str> {
+    let f = font(pt, face)
+    let max = std.num.max<f32>(width, 40.0)
+    let space = std.num.max<f32>(v.measure_text("a a", f) - 2.0 * v.measure_text("a", f), 0.0)
+    let out: Vec<str> = []
+    let cur: str = ""
+    let used: f32 = 0.0
+    for word in text.split(" ") {
+        let w = v.measure_text(word, f)
+        if !cur.is_empty() && used + space + w <= max {
+            cur = "$cur $word"
+            used += space + w
+            continue
+        }
+        if !cur.is_empty() { out.push(cur.clone()) }
+        cur = word.clone()
+        used = w
+        while used > max && cur.len() > 1 {
+            let cut: u64 = 1
+            while cut < cur.len() {
+                let more = cur.floor_char_boundary(cut + 1)
+                if v.measure_text(cur[0..more].clone(), f) > max { break }
+                cut += 1
+            }
+            let at = cur.floor_char_boundary(cut)
+            if at == 0 { break }
+            out.push(cur[0..at].clone())
+            cur = cur[at..cur.len()].clone()
+            used = v.measure_text(cur, f)
+        }
+    }
+    if !cur.is_empty() || out.len() == 0 { out.push(move cur) }
+    out
+}
+
+/// Where each page of a list starts. A page always holds at least one row.
+pub fn page_starts(heights: [f32], budget: f32) -> Vec<u64> {
+    let out: Vec<u64> = [0u64]
+    let used: f32 = 0.0
+    for i in 0..heights.len() {
+        if used > 0.0 && used + heights[i] > budget { out.push(i); used = 0.0 }
+        used += heights[i]
+    }
+    out
+}
+
+fn pages_for(heights: [f32], budget: f32) -> Vec<u64> {
+    let total: f32 = 0.0
+    for h in heights { total += h }
+    if total <= budget { return [0u64] }
+    page_starts(heights, budget - PAGER_H)
+}
+
+priv fn line_h(r: RowSpec) -> f32 { if r.health { 20.0 } else { 18.0 } }
+
+priv fn row_height(r: RowSpec, pad: f32) -> f32 {
+    if r.health { return r.top + 14.0 + 20.0 * std.num.max<u64>(r.lines.len(), 1).to_f32() }
+    r.top + 2.0 * pad + name_height(r) + 18.0 * r.lines.len().to_f32() + (if r.open { 4.0 } else { 0.0 })
+}
+
+/// The first line of a row: its name, and room for the Undo button where there is one.
+priv fn name_height(r: RowSpec) -> f32 { std.num.max<f32>(20.0 * r.name.len().to_f32(), 20.0) }
+
+// ---------------------------------------------------------------- words
+
+priv fn upper_first(text: str) -> str {
+    if text.is_empty() { return "" }
+    "${std.text.ascii_upper_str(text[0..1].clone())}${text[1..text.len()]}"
+}
+
+priv fn count(n: u64, one: str, many: str) -> str { if n == 1 { "1 $one" } else { "$n $many" } }
+
+/// The figure and its unit: "1.8" and "GB".
+priv fn split_size(bytes: u64) -> (str, str) {
+    let parts = human(bytes).split(" ")
+    (parts[0].clone(), parts[1].clone())
+}
+
+priv fn note_lines(mut v: ui.View<Msg>, mut out: Vec<Line>, text: str, kind: u8, width: f32) {
+    if text.is_empty() { return }
+    let narrow = if kind == PLAIN { width } else { width - 28.0 }
+    let lines = wrap(mut v, text, 13.0, ui.FACE_REGULAR, narrow)
+    for i in 0..lines.len() { out.push(Line { text: lines[i].clone(), kind: if kind == PLAIN || i == 0 { kind } else { GOES_ON } }) }
+}
+
+// ---------------------------------------------------------------- rows
+
+priv fn name_lines(mut v: ui.View<Msg>, name: str, width: f32) -> Vec<str> { wrap(mut v, name, 14.0, ui.FACE_REGULAR, width) }
+
+/// Fills the name and the notes of a row, now that its value and buttons are known.
+fn fill_row(mut v: ui.View<Msg>, mut r: RowSpec, list_w: f32, name: str, what: str, warn: str, perm: bool, detail: str) {
+    let right = (if r.value.is_empty() { 0.0 } else { width_of(mut v, r.value, 14.0, ui.FACE_REGULAR) + 12.0 })
+        + (if r.undo.is_some() { 68.0 } else { 0.0 }) + (if r.arrow { 24.0 } else { 0.0 })
+    let tx = list_w - (if r.mark == NO_MARK { 0.0 } else { 32.0 }) - right
+    // Notes go under the name, the value and the arrow, so that a long value does not make them tall.
+    let width = std.num.min<f32>(list_w - (if r.mark == NO_MARK { 0.0 } else { 32.0 }) - (if r.arrow { 24.0 } else { 0.0 }) - (if r.undo.is_some() { 68.0 } else { 0.0 }), 560.0)
+    r.name = name_lines(mut v, name, tx)
+    r.label = name.clone()
+    if r.open { note_lines(mut v, mut r.lines, what, PLAIN, width) }
+    note_lines(mut v, mut r.lines, warn, if perm { PERM } else { WARN }, width)
+    note_lines(mut v, mut r.lines, detail, PLAIN, width)
+}
+
+priv fn cur_id(s: State, i: u64) -> bool { s.busy && s.current == ITEMS[i].id }
+
+fn item_row(s: State, mut v: ui.View<Msg>, i: u64, list_w: f32) -> RowSpec {
+    let r = s.rows[i]
+    let row = RowSpec { key: ITEMS[i].id.clone(), row: i, open: s.open == i && !s.busy, arrow: !s.busy }
+    let mine = s.checked[i] && (can_run(s, i) || r.st is .Idle)
+    if s.busy {
+        // A scan is running.
+        if r.st is .Idle && cur_id(s, i) { row.mark = SPIN; row.value = "Checking" }
+        else if r.st is .Idle { row.mark = ICON; row.icon = "minus"; row.dim = true }
+        else if can_run(s, i) { row.mark = BOX; row.on = s.checked[i]; row.value = describe(s, i) }
+        else { row.mark = ICON; row.icon = "minus"; row.value = describe(s, i) }
+    } else if r.st is .Idle || can_run(s, i) {
+        row.mark = BOX
+        row.on = s.checked[i]
+        row.toggle = .Some(.Toggle(i))
+        row.value = describe(s, i)
+    } else {
+        row.mark = ICON
+        row.icon = match r.st { .Admin => "lock", .Active | .NotOffered => "minus", _ => "info.circle" }
+        row.dim = r.st is .Admin | .NotOffered
+        row.value = describe(s, i)
+    }
+    if mine && ITEMS[i].sized && !(r.st is .Idle) { row.tone = RED }
+    if r.undo && !s.busy { row.undo = .Some(.UndoItem(i)) }
+    let perm = ITEMS[i].id == "recycle" || ITEMS[i].id == "windowsold"
+    fill_row(mut v, mut row, list_w, ITEMS[i].name, ITEMS[i].what, ITEMS[i].warn, perm, r.detail)
+    row
+}
+
+fn app_row(s: State, mut v: ui.View<Msg>, i: u64, list_w: f32) -> RowSpec {
+    let a = s.apps[i]
+    let row = RowSpec { key: "app$i", row: APP_ROW + i, open: s.open == APP_ROW + i && !s.busy, arrow: !s.busy }
+    if a.st == "on" {
+        row.mark = BOX
+        row.on = a.tick
+        if !s.busy { row.toggle = .Some(.ToggleApp(i)) }
+        row.value = upper_first(a.place)
+    } else {
+        row.mark = ICON
+        row.icon = if a.st == "off" { "minus" } else { "info.circle" }
+        row.dim = true
+        row.value = if a.st == "off" { "Off" } else { "Unknown state" }
+    }
+    if a.undo && !s.busy { row.undo = .Some(.UndoApp(i)) }
+    fill_row(mut v, mut row, list_w, a.name, "${a.place}: ${a.cmd}", "", false, "")
+    row
+}
+
+/// The health list. A very long text goes on in further rows, so that every page fits.
+fn health_rows(s: State, mut v: ui.View<Msg>, list_w: f32, most: u64, mut out: Vec<RowSpec>) {
+    let width = list_w - 32.0 - 204.0
+    let order = health_order(s)
+    let gap_done = false
+    for k in 0..order.len() {
+        let i = order[k]
+        let info = s.infos[i]
+        let warn = info.level == "warn"
+        let waiting = s.busy && !s.changing
+        let text: str = if !info.text.is_empty() { info.text.clone() } else if waiting { "Waiting" } else { "Press Scan to read this." }
+        let lines = wrap(mut v, text, 13.0, ui.FACE_REGULAR, width)
+        let at: u64 = 0
+        let part: u64 = 0
+        while at < lines.len() {
+            let row = RowSpec {
+                key: if part == 0 { HEALTH[i].0.clone() } else { "${HEALTH[i].0}-$part" }, health: true, bright: warn,
+                mark: if warn { ICON } else if info.level == "na" { ICON } else { BLANK },
+                icon: if warn { "exclamationmark.triangle" } else { "info.circle" },
+            }
+            if part > 0 { row.mark = BLANK }
+            if !warn && !gap_done && out.len() > 0 && out[out.len() - 1].bright { row.top = 20.0 }
+            if !warn { gap_done = true }
+            if part == 0 { row.name = [HEALTH[i].1.clone()] }
+            while at < lines.len() && row.lines.len() < most { row.lines.push(Line { text: lines[at].clone() }); at += 1 }
+            out.push(move row)
+            part += 1
+        }
+    }
+}
+
+// ---------------------------------------------------------------- screens
+
+priv fn scan_button(s: State, mut b: Vec<Btn>) {
+    b.push(Btn { key: "scan", label: if s.scanned || !s.problem.is_empty() { "Scan again" } else { "Scan" }, kind: if s.scanned || !s.problem.is_empty() { CTL } else { GO }, msg: .Scan })
+}
+
+priv fn item_name(s: State, id: str) -> str {
+    let i = item_index(id)
+    if i < N { return ITEMS[i].name.clone() }
+    for a in s.apps { if id == "startup:${a.hash}" { return a.name.clone() } }
+    "Startup app"
+}
+
+/// The planned items while they run: finished, running, waiting.
+fn working_screen(s: State, mut v: ui.View<Msg>, list_w: f32) -> Screen {
+    let ids = s.plan.split(",")
+    let n = ids.len()
+    let k = std.num.min<u64>(s.begun, n)
+    let title: str = if s.current == "restorepoint" && !ids.contains("restorepoint") { "Making a restore point" } else if k == 0 { "Starting" } else { "Item $k of $n" }
+    let d = Screen { title: move title, gap: 28.0 }
+    d.say = ["This can take a long time. Do not turn off the PC. If you close the window, the job still finishes in the background."]
+    let cur: u64 = n
+    for x in 0..n { if ids[x] == s.current { cur = x } }
+    for x in 0..n {
+        let i = item_index(ids[x])
+        let row = RowSpec { key: "plan$x", mark: BLANK }
+        let done = x != cur && (if i < N { s.rows[i].now } else { cur < n && x < cur })
+        if x == cur { row.mark = SPIN } else if done { row.mark = ICON; row.icon = "checkmark"; row.dim = true }
+        if i < N && ITEMS[i].sized {
+            let size = human(s.rows[i].bytes)
+            if done && s.rows[i].st is .Done | .Partial { row.value = "$size freed"; row.tone = DIM }
+            else if !done { row.value = move size; row.tone = RED }
+        }
+        let name = item_name(s, ids[x])
+        fill_row(mut v, mut row, list_w, name, "", "", false, "")
+        d.rows.push(move row)
+    }
+    d
+}
+
+/// How one planned item ended: 0 failed, 1 only partly done, 2 refused, 3 done.
+priv fn result_rank(s: State, id: str) -> u64 {
+    let i = item_index(id)
+    if i < N {
+        let r = s.rows[i]
+        return if !r.now || r.st is .Failed { 0u64 } else if r.st is .Partial { 1u64 } else if r.st is .Admin | .NotOffered { 2u64 } else { 3u64 }
+    }
+    for a in s.apps { if id == "startup:${a.hash}" && (if s.undoing { !a.undo } else { a.st == "off" }) { return 3 } }
+    0
+}
+
+fn result_screen(s: State, mut v: ui.View<Msg>, list_w: f32) -> Screen {
+    let d = Screen { gap: 28.0 }
+    let changed = s.has_result
+    if !s.problem.is_empty() {
+        d.title = "Stopped"
+        d.say = [s.problem.clone()]
+        d.say_white = true
+    } else if !changed {
+        d.title = "Messages"
+        d.say = ["Nothing was changed."]
+    } else {
+        let freed = freed_bytes(s)
+        if freed > 0 {
+            let (number, unit) = split_size(freed)
+            d.title = move number
+            d.unit = "$unit freed"
+            d.figure = true
+        } else { d.title = "Changes made" }
+        d.say = [result_words(s)]
+        d.say_white = true
+    }
+    if changed {
+        let ids = s.plan.split(",")
+        for rank in 0..4u64 {
+            for x in 0..ids.len() {
+                let id = ids[x].clone()
+                if result_rank(s, id) != rank { continue }
+                let i = item_index(id)
+                let row = RowSpec { key: "result$x", mark: ICON, icon: "checkmark", dim: true, value: "Done", tone: DIM }
+                if rank < 3 { row.dim = false; row.red_icon = true; row.tone = RED }
+                if rank == 0 { row.icon = "xmark"; row.value = "Failed" }
+                if rank == 1 { row.icon = "exclamationmark.triangle"; row.value = "Partly done" }
+                if rank == 2 { row.icon = "lock"; row.value = if i < N && s.rows[i].st is .Admin { "Needs admin" } else { "Not offered" } }
+                if i < N && ITEMS[i].sized && s.rows[i].now {
+                    let size = human(s.rows[i].bytes)
+                    if rank == 3 { row.value = "$size freed" }
+                    if rank == 1 { row.value = "Partly done, $size freed" }
+                }
+                if i == N && rank == 3 { row.value = if s.undoing { "Restored" } else { "Turned off" } }
+                let name = item_name(s, id)
+                let detail: str = if i < N && s.rows[i].now { s.rows[i].detail.clone() } else { "" }
+                fill_row(mut v, mut row, list_w, name, "", "", false, detail)
+                d.rows.push(move row)
+            }
+        }
+    }
+    for x in 0..s.notes.len() {
+        let row = RowSpec { key: "note$x", mark: BLANK }
+        if x == 0 { row.top = 12.0 }
+        let lines = wrap(mut v, s.notes[x], 13.0, ui.FACE_REGULAR, std.num.min<f32>(list_w - 32.0, 560.0))
+        row.name = [if x == 0 { "Messages" } else { "" }]
+        for l in lines { row.lines.push(Line { text: l.clone() }) }
+        d.rows.push(move row)
+    }
+    d.buttons.push(Btn { key: "scan", label: "Scan again", kind: CTL, msg: .Scan })
+    d.buttons.push(Btn { key: "close", label: "Close", kind: CTL, msg: .CloseResult })
+    d
+}
+
+/// Clean, Optimize, Startup and Health.
+fn tab_screen(s: State, mut v: ui.View<Msg>, list_w: f32, most: u64) -> Screen {
+    let d = Screen {}
+    let scanning = s.busy && !s.changing
+    let (ids, _names) = selection(s)
+    let n: u64 = if ids.is_empty() { 0 } else { ids.split(",").len() }
+
+    if s.tab == TAB_CLEAN || s.tab == TAB_OPTIMIZE {
+        let items = list_items(s)
+        for i in items { d.rows.push(item_row(s, mut v, i, list_w)) }
+        let seg = s.seg[s.tab]
+        let names: [str; 2] = if s.tab == TAB_CLEAN { ["Safe to clean", "Think first"] } else { ["Standard", "Advanced"] }
+        for g in 0..2u64 {
+            let ticked: u64 = 0
+            for i in 0..N { if ITEMS[i].tab == s.tab && seg_of(i) == g && s.checked[i] && can_run(s, i) { ticked += 1 } }
+            let show = ticked > 0 && (g != seg || (s.tab == TAB_CLEAN && g == 1))
+            d.tabs.push(if show && s.scanned { "${names[g]}, $ticked ticked" } else { names[g].clone() })
+        }
+    } else if s.tab == TAB_STARTUP {
+        for i in 0..s.apps.len() { d.rows.push(app_row(s, mut v, i, list_w)) }
+        if s.apps.len() > 0 { d.label = "Programs" }
+        d.gap = if d.label.is_empty() { 28.0 } else { 8.0 }
+    } else {
+        health_rows(s, mut v, list_w, most, mut d.rows)
+        d.gap = 28.0
+    }
+    d.tick = tick_all_kind(s)
+
+    if scanning {
+        let done = s.begun.saturating_sub(1)
+        let total = N + 1 + H
+        d.title = "Scanning"
+        d.say = ["$done of $total checks finished. Nothing is changed."]
+        return d
+    }
+
+    if s.tab == TAB_CLEAN {
+        if s.scanned {
+            let can: u64 = 0
+            let more: u64 = 0
+            let ticked_part = false
+            for i in 0..N {
+                let r = s.rows[i]
+                if ITEMS[i].tab != TAB_CLEAN || !can_run(s, i) || !ITEMS[i].sized || r.ran { continue }
+                if s.checked[i] { can += r.bytes; if r.st is .Partial { ticked_part = true } }
+                else if seg_of(i) == 1 { more += r.bytes }
+                if r.bytes > 0 { d.strip.push((r.bytes, s.checked[i])) }
+            }
+            let (number, unit) = split_size(can)
+            d.title = move number
+            d.unit = move unit
+            d.figure = true
+            d.red = can > 0
+            let prefix = if ticked_part { "at least, and " } else { "" }
+            d.say = [if n == 0 { "Nothing is ticked." } else if can == 0 { "Nothing that is ticked can free a measured amount." } else if n == 1 { "${prefix}leaves this PC if you clean the ticked item" } else { "${prefix}leaves this PC if you clean the $n ticked items" }]
+            if more > 0 { d.side = "${human(more)} more in Think first" }
+        } else {
+            d.title = "What can go?"
+            d.say = ["A scan finds files you can delete, settings you can change and programs that start with Windows."]
+        }
+    } else if s.tab == TAB_OPTIMIZE {
+        d.title = if !s.scanned { "What to change?" } else if n == 0 { "Nothing ticked" } else { "${count(n, "setting", "settings")} ticked" }
+        let first = if s.seg[TAB_OPTIMIZE] == 1 { "Advanced: read the warning before you tick one of these. " } else { "" }
+        d.say = ["${first}wincare tries to make a restore point first. You can undo a changed setting."]
+    } else if s.tab == TAB_STARTUP {
+        let on: u64 = 0
+        for a in s.apps { if a.st == "on" { on += 1 } }
+        d.title = if !s.scanned { "What starts up?" } else if on == 1 { "1 starts with Windows" } else { "$on start with Windows" }
+        d.say = [if !s.scanned { "Press Scan to see the list." } else if s.apps.len() == 0 { "No startup programs were found." } else { "Tick the ones you want to turn off. Keep security, driver and accessibility programs on." }]
+    } else {
+        let k = warnings(s)
+        d.title = if !s.scanned { "17 readings" } else if k == 0 { "Nothing to look at" } else { "${count(k, "thing", "things")} to look at" }
+        d.say = ["wincare only reads these 17 values. It never changes them."]
+    }
+
+    if !s.problem.is_empty() {
+        d.say = [s.problem.clone()]
+        d.say_icon = "exclamationmark.triangle"
+        d.say_white = true
+        d.side = ""
+        if !s.scanned { d.title = "Stopped"; d.unit = ""; d.figure = false; d.red = false }
+    }
+    let admin = false
+    for i in 0..N { if ITEMS[i].tab == s.tab && s.rows[i].st is .Admin { admin = true } }
+    if admin { d.say.push("Some items need administrator rights. Close wincare, then right-click it and choose Run as administrator.") }
+
+    scan_button(s, mut d.buttons)
+    if s.scanned && s.tab != TAB_HEALTH {
+        let label: str = if s.tab == TAB_CLEAN { if n == 0 { "Clean" } else { "Clean ${count(n, "item", "items")}" } }
+            else if s.tab == TAB_OPTIMIZE { if n == 0 { "Run" } else { "Run ${count(n, "item", "items")}" } }
+            else { if n == 0 { "Turn off" } else { "Turn off ${count(n, "program", "programs")}" } }
+        d.buttons.push(Btn { key: "run", label: move label, kind: GO, msg: .Ask, on: n > 0 })
+    }
+    d
+}
+
+// ---------------------------------------------------------------- drawing
+
+priv fn para(mut v: ui.View<Msg>, key: str, lines: [str], height: f32, style: ui.StyleId) {
+    v.col(key, ui.Box {}) { mut v =>
+        for i in 0..lines.len() {
+            v.row_ix(i, ui.Box { h: .Fixed { pt: height }, align: .Center }) { mut v => v.text("t", lines[i], style) }
+        }
+    }
+}
+
+priv fn gap(mut v: ui.View<Msg>, key: str, h: f32) { v.spacer(key, .Fill, .Fixed { pt: h }) }
+
+priv fn button_width(mut v: ui.View<Msg>, label: str, kind: u8) -> f32 {
+    let w = width_of(mut v, label, if kind == SMALL { 13.0 } else { 14.0 }, if kind == TXT { ui.FACE_REGULAR } else { ui.FACE_SEMIBOLD })
+    w + (if kind == TXT || kind == SMALL { 24.0 } else { 32.0 }) + 1.0
+}
+
+/// A disabled button is only a drawing with the same name: it cannot be pressed.
+priv fn button(mut v: ui.View<Msg>, b: Btn) {
+    let pt: f32 = if b.kind == SMALL { 13.0 } else { 14.0 }
+    let h: f32 = if b.kind == SMALL { 32.0 } else { 36.0 }
+    let face = if b.kind == TXT || !b.on { ui.FACE_REGULAR } else { ui.FACE_SEMIBOLD }
+    let w = button_width(mut v, b.label, b.kind)
+    let centred = ui.Font.aligned(pt, face, .Center)
+    let bg = if b.kind == TXT { ui.Color.clear() } else if b.kind == GO && b.on { rgb(RED) } else { rgb(CONTROL) }
+    let fg = if !b.on { DIM } else if b.kind == TXT { GREY } else { WHITE }
+    if !b.on {
+        let box = v.style(ui.Style { bg: .Some(bg), radius: 6.0 })
+        let text = v.style(ui.Style { color: .Some(rgb(fg)), font: centred })
+        v.stack(b.key, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, style: box }) { mut v =>
+            v.col("c", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v => v.text("t", b.label, text) }
+        }
+        v.describe(ui.DISABLED, "")
+        return
+    }
+    let hover = if b.kind == GO { ui.Color.from_rgb(0xF5293Fu32, 1.0) } else { ui.Color.from_rgb(0x282828u32, 1.0) }
+    let pressed = if b.kind == GO { ui.Color.from_rgb(0xC81026u32, 1.0) } else { ui.Color.from_rgb(0x333333u32, 1.0) }
+    let id = v.scope_id().child(b.key)
+    let st = v.style(ui.Style {
+        font: centred, color: .Some(rgb(fg)), bg: .Some(bg), hover_bg: .Some(hover), pressed_bg: .Some(pressed),
+        radius: 6.0, focus_for: id,
+    })
+    v.button_box(b.key, b.label, .Fixed { pt: w }, .Fixed { pt: h }, st, b.msg)
+}
+
+/// A clickable area without its own look, to lay a drawing over.
+priv fn hit(mut v: ui.View<Msg>, key: str, radius: f32, msg: Msg) {
+    let id = v.scope_id().child(key)
+    let st = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(ui.Color.clear()), pressed_bg: .Some(ui.Color.clear()), radius, focus_for: id })
+    v.button_box(key, "", .Fill, .Fill, st, msg)
+}
+
+priv fn check_box(mut v: ui.View<Msg>, on: bool) {
+    let box = v.style(ui.Style { radius: 4.0, border_w: 1.5, border: .Some(rgb(if on { RED } else { EDGE })) })
+    v.stack("box", ui.Box { w: .Fixed { pt: 20.0 }, h: .Fixed { pt: 20.0 }, style: box }) { mut v =>
+        if on {
+            v.col("c", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v => v.system_symbol("tick", "checkmark", 16.0, 12.0, 0u8, .Color { color: rgb(RED) }) }
+        }
+    }
+}
+
+/// The 20 pt mark of a row, with its 12 pt of space.
+priv fn mark_view(mut v: ui.View<Msg>, r: RowSpec, pad: f32) {
+    let h = pad + 20.0
+    v.stack("mark", ui.Box { w: .Fixed { pt: 32.0 }, h: .Fixed { pt: h } }) { mut v =>
+        if r.mark == BOX {
+            if r.toggle is .Some(msg) {
+                hit(mut v, "c", 4.0, msg)
+                v.describe_switch(r.on)
+                v.describe_label(r.label)
+            }
+        }
+        v.col("look", ui.Box { pad: ui.Insets { left: 0.0, top: pad, right: 12.0, bottom: 0.0 } }) { mut v =>
+            v.decorative()
+            if r.mark == BOX { check_box(mut v, r.on) }
+            else if r.mark == SPIN { v.row("s", ui.Box { w: .Fixed { pt: 20.0 }, h: .Fixed { pt: 20.0 }, align: .Center, justify: .Center }) { mut v => ui.kit.spinner(mut v, "spin", 16.0, rgb(RED)) } }
+            else if r.mark == ICON {
+                let tint = if r.red_icon { RED } else if r.health && r.bright { WHITE } else { DIM }
+                v.row("i", ui.Box { w: .Fixed { pt: 20.0 }, h: .Fixed { pt: 20.0 }, align: .Center, justify: .Center }) { mut v => v.system_symbol("icon", r.icon, 16.0, 14.0, 0u8, .Color { color: rgb(tint) }) }
+            }
+        }
+    }
+}
+
+priv fn line_view(mut v: ui.View<Msg>, l: Line, ix: u64, bright: bool, health: bool) {
+    let h: f32 = if health { 20.0 } else { 18.0 }
+    let grey = ink(mut v, if bright { WHITE } else { GREY }, 13.0, ui.FACE_REGULAR)
+    v.row_ix(ix, ui.Box { h: .Fixed { pt: h }, align: .Center }) { mut v =>
+        if l.kind == PLAIN {
+            v.text("t", l.text, grey)
+        } else {
+            v.row("icon", ui.Box { w: .Fixed { pt: 20.0 }, align: .Center }) { mut v =>
+                if l.kind != GOES_ON { v.system_symbol("i", if l.kind == PERM { "trash" } else { "exclamationmark.triangle" }, 12.0, 12.0, 0u8, .Color { color: rgb(WHITE) }) }
+            }
+            if l.kind == PERM && l.text.starts_with("Permanent. ") {
+                let bold = ink(mut v, WHITE, 13.0, ui.FACE_SEMIBOLD)
+                let w = width_of(mut v, "Permanent.", 13.0, ui.FACE_SEMIBOLD) + 4.0
+                v.row("b", ui.Box { w: .Fixed { pt: w } }) { mut v => v.text("t", "Permanent.", bold) }
+                v.text("rest", l.text[11..l.text.len()].clone(), grey)
+            } else {
+                v.text("t", l.text, grey)
+            }
+        }
+    }
+}
+
+priv fn row_view(mut v: ui.View<Msg>, r: RowSpec, pad: f32, page: u64) {
+    let height = row_height(r, pad)
+    v.col(r.key, ui.Box { h: .Fixed { pt: height }, pad: ui.Insets { left: 0.0, top: r.top, right: 0.0, bottom: 0.0 } }) { mut v =>
+        if r.health {
+            v.row("r", ui.Box { h: .Fill }) { mut v =>
+                mark_view(mut v, r, 7.0)
+                v.col("name", ui.Box { w: .Fixed { pt: 204.0 }, pad: ui.Insets { left: 0.0, top: 7.0, right: 16.0, bottom: 0.0 } }) { mut v =>
+                    let st = ink(mut v, WHITE, 14.0, ui.FACE_REGULAR)
+                    para(mut v, "n", r.name, 20.0, st)
+                }
+                v.col("tx", ui.Box { pad: ui.Insets { left: 0.0, top: 7.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                    for i in 0..r.lines.len() { line_view(mut v, r.lines[i], i, r.bright, true) }
+                }
+            }
+        } else {
+            v.row("r", ui.Box { h: .Fixed { pt: pad + name_height(r) } }) { mut v =>
+                if r.mark != NO_MARK { mark_view(mut v, r, pad) }
+                v.col("tx", ui.Box { pad: ui.Insets { left: 0.0, top: pad, right: 0.0, bottom: 0.0 } }) { mut v =>
+                    let name = ink(mut v, if r.dim { DIM } else { WHITE }, 14.0, ui.FACE_REGULAR)
+                    para(mut v, "name", r.name, 20.0, name)
+                }
+                if !r.value.is_empty() {
+                    let st = ink(mut v, r.tone, 14.0, ui.FACE_REGULAR)
+                    let w = width_of(mut v, r.value, 14.0, ui.FACE_REGULAR) + 1.0
+                    v.col("value", ui.Box { w: .Fixed { pt: w + 12.0 }, pad: ui.Insets { left: 12.0, top: pad, right: 0.0, bottom: 0.0 } }) { mut v =>
+                        para(mut v, "v", [r.value.clone()], 20.0, st)
+                    }
+                }
+                if r.undo is .Some(msg) {
+                    v.col("act", ui.Box { w: .Fixed { pt: 68.0 }, align: .End, pad: ui.Insets { left: 12.0, top: std.num.max<f32>(pad - 6.0, 0.0), right: 0.0, bottom: 0.0 } }) { mut v =>
+                        button(mut v, Btn { key: "undo", label: "Undo", kind: SMALL, msg })
+                    }
+                }
+                if r.arrow {
+                    v.stack("chev", ui.Box { w: .Fixed { pt: 24.0 }, h: .Fixed { pt: pad + 20.0 } }) { mut v =>
+                        hit(mut v, "action", 4.0, .Open { row: r.row, page })
+                        v.describe_label(if r.open { "Close the explanation of ${r.label}" } else { "Explain ${r.label}" })
+                        v.row("look", ui.Box { h: .Fill, align: .Center, justify: .End, pad: ui.Insets { left: 0.0, top: pad, right: 0.0, bottom: 0.0 } }) { mut v =>
+                            v.decorative()
+                            v.system_symbol("i", if r.open { "chevron.up" } else { "chevron.down" }, 12.0, 10.0, 0u8, .Color { color: rgb(DIM) })
+                        }
+                    }
+                }
+            }
+            v.col("lines", ui.Box { pad: ui.Insets { left: if r.mark == NO_MARK { 0.0 } else { 32.0 }, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                for i in 0..r.lines.len() { line_view(mut v, r.lines[i], i, false, false) }
+            }
+        }
+    }
+}
+
+priv fn pager(mut v: ui.View<Msg>, page: u64, n: u64, prev: Msg, next: Msg) {
+    v.row("pager", ui.Box { h: .Fixed { pt: 36.0 }, align: .Center, gap: 8.0 }) { mut v =>
+        v.margin_x(-12.0, 0.0)
+        button(mut v, Btn { key: "prev", label: "Previous", kind: TXT, msg: prev, on: page > 0 })
+        let st = ink(mut v, DIM, 13.0, ui.FACE_REGULAR)
+        let text = "Page ${page + 1} of $n"
+        let w = width_of(mut v, text, 13.0, ui.FACE_REGULAR) + 1.0
+        v.row("at", ui.Box { w: .Fixed { pt: w } }) { mut v => v.text("t", text, st) }
+        button(mut v, Btn { key: "next", label: "Next", kind: TXT, msg: next, on: page + 1 < n })
+    }
+}
+
+/// The wheel turns the page. The app lets a page turn only now and then, so one swipe of a
+/// touchpad does not run to the end.
+priv fn wheel(mut v: ui.View<Msg>, page: u64, pages: u64) {
+    v.on_input_masked(ui.InputMask.of(.Wheel)) { move ev =>
+        match ev.kind {
+            .Wheel { dy, precise, .. } => {
+                if dy > 0.0 && page + 1 < pages { ui.Reply<Msg>.Send(.Wheel { to: page + 1, at: ev.time_ns, precise }) }
+                else if dy < 0.0 && page > 0 { ui.Reply<Msg>.Send(.Wheel { to: page - 1, at: ev.time_ns, precise }) }
+                else { ui.Reply<Msg>.Take }
+            }
+            _ => ui.Reply<Msg>.Pass,
+        }
+    }
+}
+
+priv fn nav(s: State, mut v: ui.View<Msg>) {
+    let names: [str; 4] = ["Clean", "Optimize", "Startup", "Health"]
+    for i in 0..4u64 {
+        let on = s.tab == i
+        v.stack_at("nav", i, ui.Box { h: .Fixed { pt: 36.0 } }) { mut v =>
+            hit(mut v, "action", 6.0, .Tab(i))
+            v.describe_label(names[i])
+            if on { v.describe(ui.SELECTED, "") }
+            v.row("look", ui.Box { h: .Fill, align: .Center }) { mut v =>
+                v.decorative()
+                v.row("at", ui.Box { w: .Fixed { pt: 16.0 }, h: .Fixed { pt: 16.0 } }) { mut v =>
+                    if on {
+                        let red = v.style(ui.Style { bg: .Some(rgb(RED)) })
+                        v.rect("bar", ui.Box { w: .Fixed { pt: 3.0 }, h: .Fixed { pt: 16.0 }, style: red })
+                    }
+                }
+                let st = ink(mut v, if on { WHITE } else { DIM }, 14.0, if on { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR })
+                let w = width_of(mut v, names[i], 14.0, if on { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }) + 1.0
+                v.row("name", ui.Box { w: .Fixed { pt: w } }) { mut v => v.text("t", names[i], st) }
+                if i == TAB_HEALTH && warnings(s) > 0 {
+                    let small = ink(mut v, DIM, 13.0, ui.FACE_REGULAR)
+                    v.row("gap", ui.Box { pad: ui.Insets { left: 12.0, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v => v.text("count", "${warnings(s)}", small) }
+                }
+            }
+        }
+    }
+}
+
+priv fn rail(s: State, mut v: ui.View<Msg>) {
+    let in_by = ui.Insets { left: 16.0, top: 0.0, right: 0.0, bottom: 0.0 }
+    v.col("rail", ui.Box { w: .Fixed { pt: RAIL_W }, h: .Fill, pad: ui.Insets { left: 16.0, top: 8.0, right: 0.0, bottom: 24.0 } }) { mut v =>
+        let brand = ink(mut v, WHITE, 16.0, ui.FACE_SEMIBOLD)
+        v.col("top", ui.Box { pad: in_by }) { mut v => para(mut v, "brand", ["wincare"], 24.0, brand) }
+        gap(mut v, "g1", 32.0)
+        v.col("items", ui.Box {}) { mut v => nav(s, mut v) }
+        v.spacer("here", .Fill, .Fill)
+        v.col("foot", ui.Box { pad: in_by }) { mut v =>
+            let has_messages = !s.busy && !s.show_result && (s.has_result || s.notes.len() > 0)
+            if has_messages {
+                v.row("messages", ui.Box { w: .Hug }) { mut v =>
+                    v.margin_x(-12.0, 0.0)
+                    button(mut v, Btn { key: "results", label: if s.has_result { "Last results" } else { "Messages" }, kind: TXT, msg: .ShowResult })
+                }
+            }
+            if !s.busy && s.answered != USE_NONE {
+                let label = if s.answered == USE_GAMES { "Set for games" } else if s.answered == USE_WORK { "Set for work" } else { "Set for everything" }
+                v.row("asked", ui.Box { w: .Hug }) { mut v =>
+                    v.margin_x(-12.0, 0.0)
+                    button(mut v, Btn { key: "use", label, kind: TXT, msg: .ChangeUse })
+                }
+            }
+            gap(mut v, "g2", 8.0)
+            let quiet = ink(mut v, DIM, 12.0, ui.FACE_REGULAR)
+            let lines = wrap(mut v, "Scanning only looks. It never changes anything.", 12.0, ui.FACE_REGULAR, 152.0)
+            para(mut v, "quiet", lines.view_of(), 16.0, quiet)
+        }
+    }
+}
+
+priv fn strip_view(mut v: ui.View<Msg>, blocks: [(u64, bool)], width: f32) {
+    let total: u64 = 0
+    for b in blocks { total += b.0 }
+    let spare = width - 5.0 * blocks.len().to_f32() + 2.0 // 3 pt each at least, 2 pt between
+    v.row("strip", ui.Box { h: .Fixed { pt: 12.0 }, gap: 2.0 }) { mut v =>
+        v.describe_image("Sizes of the measured items; the red ones are ticked")
+        for i in 0..blocks.len() {
+            let w = 3.0 + std.num.max<f32>(spare, 0.0) * (blocks[i].0.to_f32() / total.to_f32())
+            let st = v.style(ui.Style { bg: .Some(rgb(if blocks[i].1 { RED } else { REST })) })
+            v.row_ix(i, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: 12.0 } }) { mut v => v.rect("b", ui.Box { w: .Fill, h: .Fill, style: st }) }
+        }
+    }
+}
+
+priv fn tab_row(mut v: ui.View<Msg>, d: Screen, seg: u64) {
+    v.row("tabs", ui.Box { h: .Fixed { pt: 32.0 }, align: .Center, gap: 24.0 }) { mut v =>
+        for g in 0..d.tabs.len() {
+            let on = g == seg
+            let face = if on { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }
+            let w = width_of(mut v, d.tabs[g], 14.0, face) + 1.0
+            let key: str = "seg$g"
+            let id = v.scope_id().child(key)
+            let st = v.style(ui.Style {
+                font: font(14.0, face), color: .Some(rgb(if on { WHITE } else { DIM })), bg: .Some(ui.Color.clear()),
+                hover_bg: .Some(rgb(CONTROL)), pressed_bg: .Some(rgb(CONTROL)), radius: 4.0, focus_for: id, pad: ui.Insets.xy(0.0, 7.0),
+            })
+            v.button_box(key, d.tabs[g], .Fixed { pt: w }, .Fixed { pt: 32.0 }, st, .Seg(g))
+            if on { v.describe(ui.SELECTED, "") }
+        }
+        v.spacer("fill", .Fill, .Fixed { pt: 1.0 })
+        if d.tick != 0 { tick_button(mut v, d.tick) }
+    }
+}
+
+/// Set like the sub-tab labels, so that both stand on one line.
+priv fn tick_button(mut v: ui.View<Msg>, kind: u64) {
+    v.row("tickbox", ui.Box { w: .Hug }) { mut v =>
+        let label: str = if kind == 1 { "Tick all" } else { "Untick all" }
+        let w = width_of(mut v, label, 14.0, ui.FACE_REGULAR) + 1.0
+        let id = v.scope_id().child("tick")
+        let st = v.style(ui.Style {
+            font: font(14.0, ui.FACE_REGULAR), color: .Some(rgb(GREY)), bg: .Some(ui.Color.clear()),
+            hover_bg: .Some(rgb(CONTROL)), pressed_bg: .Some(rgb(CONTROL)), radius: 4.0, focus_for: id, pad: ui.Insets.xy(0.0, 7.0),
+        })
+        v.button_box("tick", label, .Fixed { pt: w }, .Fixed { pt: 32.0 }, st, .TickAll)
+    }
+}
+
+fn app_view(s: State, mut v: ui.View<Msg>) {
+    let main_w = v.width() - RAIL_W - 72.0
+    let h = v.height()
+    let most = std.num.max<f32>((h - 300.0) / 20.0, 2.0).to_u64()
+    let d = if s.busy && s.changing { working_screen(s, mut v, main_w) } else if s.show_result && !s.busy { result_screen(s, mut v, main_w) } else { tab_screen(s, mut v, main_w, most) }
+
+    // The head: one big line with the buttons right of it, or below when they do not fit.
+    let acts_w: f32 = 0.0
+    for i in 0..d.buttons.len() { acts_w += button_width(mut v, d.buttons[i].label, d.buttons[i].kind) + 8.0 }
+    let size: f32 = if d.figure { 72.0 } else { 48.0 }
+    let unit_w: f32 = if d.unit.is_empty() { 0.0 } else { width_of(mut v, d.unit, 32.0, ui.FACE_LIGHT) + 8.0 }
+    if width_of(mut v, d.title, size, ui.FACE_LIGHT) + unit_w + acts_w + 16.0 > main_w { size = if d.figure { 48.0 } else { 32.0 } }
+    let title_w = width_of(mut v, d.title, size, ui.FACE_LIGHT) + 2.0
+    let below = title_w + unit_w + acts_w + 16.0 > main_w && d.buttons.len() > 0
+    let title_h: f32 = if d.figure && h >= 600.0 { 96.0 } else { 80.0 }
+
+    let side_w: f32 = if d.side.is_empty() { 0.0 } else { width_of(mut v, d.side, 14.0, ui.FACE_REGULAR) + 2.0 }
+    let say_w = std.num.min<f32>(main_w - side_w - (if side_w > 0.0 { 16.0 } else { 0.0 }) - (if d.say_icon.is_empty() { 0.0 } else { 24.0 }), 640.0)
+    let say: Vec<str> = []
+    for text in d.say { for l in wrap(mut v, text, 14.0, ui.FACE_REGULAR, say_w) { say.push(l.clone()) } }
+    let say_h = 20.0 * say.len().to_f32()
+
+    let has_row = d.tabs.len() > 0 || !d.label.is_empty()
+    let head_h = title_h + (if below { 44.0 } else { 0.0 }) + say_h
+    let mid_h = (if d.strip.len() > 0 { 32.0 } else { 0.0 }) + (if has_row { 60.0 } else { 0.0 }) + d.gap
+    let budget = std.num.max<f32>(h - BAR_H - head_h - mid_h - 24.0, 40.0)
+    let heights: Vec<f32> = []
+    for i in 0..d.rows.len() { heights.push(row_height(d.rows[i], 8.0)) }
+    let starts = pages_for(heights.view_of(), budget)
+    let pages = starts.len()
+    let page = std.num.min<u64>(s.page, pages - 1)
+    // The open row decides the page, so that its arrow does not run away.
+    if s.open != NO_ROW {
+        for i in 0..d.rows.len() {
+            if d.rows[i].arrow && d.rows[i].row == s.open {
+                for p in 0..pages { if starts[p] <= i { page = p } }
+            }
+        }
+    }
+    let first = starts[page]
+    let end = if page + 1 < pages { starts[page + 1] } else { d.rows.len() }
+    // A single row that is still too high loses the end of its explanation, never its warning.
+    if end == first + 1 && heights[first] > budget {
+        let row_budget = if pages > 1 { budget - PAGER_H } else { budget }
+        while d.rows[first].lines.len() > 0 && row_height(d.rows[first], 8.0) > row_budget {
+            let last = d.rows[first].lines.len() - 1
+            if d.rows[first].lines[last].kind != PLAIN { break }
+            let _ = d.rows[first].lines.pop() ?? Line { text: "" }
+        }
+    }
+
+    v.row("app", ui.Box { h: .Fill }) { mut v =>
+        rail(s, mut v)
+        v.col("main", ui.Box { h: .Fill, pad: ui.Insets { left: 40.0, top: 0.0, right: 32.0, bottom: 24.0 } }) { mut v =>
+            // The buttons keep one place in the tree, right of the title or below it.
+            v.stack("head", ui.Box { h: .Fixed { pt: title_h + (if below { 44.0 } else { 0.0 }) } }) { mut v =>
+                v.row("line", ui.Box { h: .Fixed { pt: title_h } }) { mut v =>
+                    let st = ink(mut v, if d.red { RED } else { WHITE }, size, ui.FACE_LIGHT)
+                    v.row("title", ui.Box { w: .Fill, h: .Fill, align: .Center, gap: 8.0 }) { mut v =>
+                        v.row("big", ui.Box { w: .Fixed { pt: title_w } }) { mut v => v.text("t", d.title, st) }
+                        if !d.unit.is_empty() {
+                            let small = ink(mut v, if d.red { RED } else { WHITE }, 32.0, ui.FACE_LIGHT)
+                            let drop = (size - 32.0) * 0.8
+                            v.col("unit", ui.Box { w: .Fixed { pt: unit_w }, pad: ui.Insets { left: 0.0, top: drop, right: 0.0, bottom: 0.0 } }) { mut v => v.text("t", d.unit, small) }
+                        }
+                    }
+                }
+                v.row("pos", ui.Box { h: .Fill, justify: if below { .Start } else { .End }, pad: ui.Insets { left: 0.0, top: if below { title_h } else { 28.0 }, right: 0.0, bottom: 0.0 } }) { mut v => acts(mut v, d, std.num.max<f32>(acts_w - 8.0, 0.0)) }
+            }
+            v.row("say", ui.Box { h: .Fixed { pt: say_h } }) { mut v =>
+                if !d.say_icon.is_empty() {
+                    v.row("icon", ui.Box { w: .Fixed { pt: 24.0 }, h: .Fixed { pt: 20.0 }, align: .Center }) { mut v => v.system_symbol("i", d.say_icon, 16.0, 14.0, 0u8, .Color { color: rgb(WHITE) }) }
+                }
+                let st = ink(mut v, if d.say_white { WHITE } else { GREY }, 14.0, ui.FACE_REGULAR)
+                v.col("text", ui.Box {}) { mut v => para(mut v, "p", say.view_of(), 20.0, st) }
+                if !d.side.is_empty() {
+                    let dim = ink(mut v, DIM, 14.0, ui.FACE_REGULAR)
+                    v.col("side", ui.Box { w: .Fixed { pt: side_w } }) { mut v => para(mut v, "p", [d.side.clone()], 20.0, dim) }
+                }
+            }
+            if d.strip.len() > 0 { gap(mut v, "g1", 20.0); strip_view(mut v, d.strip.view_of(), main_w) }
+            if d.tabs.len() > 0 {
+                gap(mut v, "g2", 28.0)
+                tab_row(mut v, d, s.seg[s.tab])
+                gap(mut v, "g3", d.gap)
+            } else if !d.label.is_empty() {
+                gap(mut v, "g2", 28.0)
+                v.row("tabs", ui.Box { h: .Fixed { pt: 32.0 } }) { mut v =>
+                    let quiet = ink(mut v, DIM, 14.0, ui.FACE_REGULAR)
+                    v.col("label", ui.Box { pad: ui.Insets { left: 0.0, top: 7.0, right: 0.0, bottom: 0.0 } }) { mut v => v.text("t", d.label, quiet) }
+                    if d.tick != 0 { tick_button(mut v, d.tick) }
+                }
+                gap(mut v, "g3", d.gap)
+            } else {
+                gap(mut v, "g3", d.gap)
+            }
+            v.col("list", ui.Box { h: .Fill }) { mut v =>
+                for i in first..end { row_view(mut v, d.rows[i], 8.0, page) }
+            }
+            if pages > 1 { wheel(mut v, page, pages) }   // on the list just closed
+            if pages > 1 { pager(mut v, page, pages, .Page(page.saturating_sub(1)), .Page(page + 1)) }
+        }
+    }
+    if pages > 1 {
+        if page + 1 < pages { v.key(.PageDown, ui.Mods {}, .Page(page + 1)) }
+        if page > 0 { v.key(.PageUp, ui.Mods {}, .Page(page - 1)) }
+    }
+}
+
+priv fn acts(mut v: ui.View<Msg>, d: Screen, width: f32) {
+    v.row("acts", ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: 36.0 }, gap: 8.0 }) { mut v =>
+        for i in 0..d.buttons.len() { button(mut v, d.buttons[i]) }
+    }
+}
+
+/// The rows of a question: what is permanent first, then what has a drawback, then the rest.
+fn plan_rows(s: State, mut v: ui.View<Msg>, width: f32) -> Vec<RowSpec> {
+    let ids = s.plan.split(",")
+    let out: Vec<RowSpec> = []
+    for rank in 0..3u64 {
+        for x in 0..ids.len() {
+            let i = item_index(ids[x])
+            let perm = i < N && (ITEMS[i].id == "recycle" || ITEMS[i].id == "windowsold")
+            let r: u64 = if perm { 0 } else if i < N && !ITEMS[i].warn.is_empty() { 1 } else { 2 }
+            if r != rank { continue }
+            let row = RowSpec { key: "plan$x", tone: RED }
+            if i < N && ITEMS[i].sized && s.rows[i].bytes > 0 {
+                let size = human(s.rows[i].bytes)
+                row.value = if s.rows[i].st is .Partial { "at least $size" } else { move size }
+            } else if i < N && ITEMS[i].tab == TAB_CLEAN { row.value = "Size not known"; row.tone = GREY }
+            // A startup app is named with what happens to it and where it is set.
+            let name: str = if i < N { ITEMS[i].name.clone() } else { s.plan_names[x].clone() }
+            let warn: str = if i < N { ITEMS[i].warn.clone() } else { "" }
+            fill_row(mut v, mut row, width, name, "", warn, perm, "")
+            out.push(move row)
+        }
+    }
+    out
+}
+
+fn ask_view(s: State, mut v: ui.View<Msg>) {
+    let w = v.width() - 192.0
+    let h = v.height()
+    let small = h < 600.0
+    let ids = s.plan.split(",")
+    let n = ids.len()
+    let title: str = ""
+    let unit: str = ""
+    let figure = false
+    let say: Vec<str> = []
+    let more: Vec<str> = []
+    let yes: str = ""
+    let yes_key: str = "yes1"
+    let rows: Vec<RowSpec> = []
+
+    if s.ask is .Permanent {
+        yes_key = "yes2"
+        yes = "Yes, delete it forever"
+        title = "Delete the previous Windows version forever?"
+        say = ["This is the second question, because it is permanent. Windows.old will be deleted. You cannot go back to the previous Windows version, and every file in that folder is lost."]
+        let others: str = ""
+        for x in 0..n {
+            if ids[x] == "windowsold" { continue }
+            if !others.is_empty() { others.push(", ") }
+            others.push(item_name(s, ids[x]))
+        }
+        if !others.is_empty() { more = ["All other items that you chose run too: $others."] }
+    } else if s.ask is .Undo {
+        yes_key = "yesu"
+        yes = "Yes, undo"
+        title = "Undo this change?"
+        say = [s.plan_names[0].clone()]
+    } else {
+        rows = plan_rows(s, mut v, w)
+        if s.tab == TAB_CLEAN {
+            let total: u64 = 0
+            for x in 0..n { let i = item_index(ids[x]); if i < N && ITEMS[i].sized { total += s.rows[i].bytes } }
+            if total > 0 {
+                let (number, u) = split_size(total)
+                title = move number
+                unit = move u
+                figure = true
+            } else { title = "Delete these?" }
+            say = [if n == 1 { "Delete exactly this item? It does not go to the Recycle Bin. You cannot get it back." } else { "Delete exactly these $n items? They do not go to the Recycle Bin. You cannot get them back." }]
+            yes = if n == 1 { "Yes, delete this" } else { "Yes, delete these $n" }
+        } else {
+            title = if s.tab == TAB_STARTUP { "Turn off exactly these?" } else { "Run exactly these items?" }
+            say = ["wincare first tries to make a restore point when a setting changes. Changed settings get an Undo button."]
+            yes = if s.tab == TAB_STARTUP { "Yes, turn off $n" } else { "Yes, run these $n" }
+        }
+    }
+
+    // The head.
+    let size: f32 = if figure { 72.0 } else if small { 32.0 } else { 48.0 }
+    let pitch: f32 = if figure { (if small { 80.0 } else { 96.0 }) } else if small { 40.0 } else { 56.0 }
+    let titles: Vec<str> = if figure { [title.clone()] } else { wrap(mut v, title, size, ui.FACE_LIGHT, std.num.min<f32>(w, 640.0)) }
+    let said: Vec<str> = []
+    for text in say { for l in wrap(mut v, text, 14.0, ui.FACE_REGULAR, std.num.min<f32>(w, 600.0)) { said.push(l.clone()) } }
+    let others: Vec<str> = []
+    for text in more { for l in wrap(mut v, text, 14.0, ui.FACE_REGULAR, std.num.min<f32>(w, 600.0)) { others.push(l.clone()) } }
+
+    let top: f32 = if !(s.ask is .Permanent) { 0.0 } else if small { 16.0 } else { 96.0 }
+    let before: f32 = if s.ask is .Permanent { (if small { 12.0 } else { 20.0 }) } else { 0.0 }
+    let acts_top: f32 = if s.ask is .Permanent { (if small { 20.0 } else { 32.0 }) } else if s.ask is .Undo { 32.0 } else { 20.0 }
+    let title_h = pitch * titles.len().to_f32()
+    let said_h = 20.0 * said.len().to_f32()
+    let others_h = if others.len() > 0 { 12.0 + 20.0 * others.len().to_f32() } else { 0.0 }
+
+    let budget = std.num.max<f32>(h - BAR_H - top - title_h - before - said_h - others_h - acts_top - 36.0 - 20.0 - 24.0, 40.0)
+    let heights: Vec<f32> = []
+    for i in 0..rows.len() { heights.push(row_height(rows[i], 6.0)) }
+    let starts = pages_for(heights.view_of(), budget)
+    let pages = starts.len()
+    let page = std.num.min<u64>(s.plan_page, pages - 1)
+    let first = starts[page]
+    let end = if page + 1 < pages { starts[page + 1] } else { rows.len() }
+    let seen = pages == 1 || s.plan_seen || page + 1 == pages
+
+    v.col("ask", ui.Box { h: .Fill, pad: ui.Insets { left: 96.0, top, right: 96.0, bottom: 24.0 } }) { mut v =>
+        v.describe_dialog()
+        if figure {
+            v.row("title", ui.Box { h: .Fixed { pt: title_h }, align: .Center, gap: 8.0 }) { mut v =>
+                let big = ink(mut v, RED, size, ui.FACE_LIGHT)
+                let tw = width_of(mut v, title, size, ui.FACE_LIGHT) + 2.0
+                v.row("big", ui.Box { w: .Fixed { pt: tw } }) { mut v => v.text("t", title, big) }
+                let st = ink(mut v, RED, 32.0, ui.FACE_LIGHT)
+                v.col("unit", ui.Box { pad: ui.Insets { left: 0.0, top: 32.0, right: 0.0, bottom: 0.0 } }) { mut v => v.text("t", unit, st) }
+            }
+        } else {
+            let big = ink(mut v, WHITE, size, ui.FACE_LIGHT)
+            para(mut v, "title", titles.view_of(), pitch, big)
+        }
+        if before > 0.0 { gap(mut v, "g0", before) }
+        let white = ink(mut v, WHITE, 14.0, ui.FACE_REGULAR)
+        para(mut v, "say", said.view_of(), 20.0, white)
+        if others.len() > 0 {
+            gap(mut v, "g1", 12.0)
+            let grey = ink(mut v, GREY, 14.0, ui.FACE_REGULAR)
+            para(mut v, "others", others.view_of(), 20.0, grey)
+        }
+        gap(mut v, "g2", acts_top)
+        v.row("acts", ui.Box { h: .Fixed { pt: 36.0 }, gap: 16.0, align: .Center }) { mut v =>
+            button(mut v, Btn { key: "no", label: "Cancel", kind: CTL, msg: .Cancel })
+            button(mut v, Btn { key: yes_key, label: yes.clone(), kind: GO, msg: .Yes, on: seen })
+            if !seen {
+                let dim = ink(mut v, GREY, 13.0, ui.FACE_REGULAR)
+                v.text("first", "Look at all pages first.", dim)
+            }
+        }
+        gap(mut v, "g3", 20.0)
+        v.col("list", ui.Box { h: .Fill }) { mut v =>
+            for i in first..end { row_view(mut v, rows[i], 6.0, page) }
+        }
+        if pages > 1 { pager(mut v, page, pages, .PlanPage { to: page.saturating_sub(1), last: false }, .PlanPage { to: page + 1, last: page + 2 >= pages }) }
+    }
+    v.key(.Escape, ui.Mods {}, .Cancel)
+    if page + 1 < pages { v.key(.PageDown, ui.Mods {}, .PlanPage { to: page + 1, last: page + 2 >= pages }) }
+    if page > 0 { v.key(.PageUp, ui.Mods {}, .PlanPage { to: page - 1, last: false }) }
+}
+
+fn welcome_view(s: State, mut v: ui.View<Msg>) {
+    let small = v.height() < 600.0
+    let w = v.width() - 192.0
+    let names: [str; 3] = ["Games", "Work", "A bit of everything"]
+    let about: [str; 3] = [
+        "Keeps the graphics shader cache, so games load fast. Ticks drive optimization. Shows graphics checks first.",
+        "Keeps browser and thumbnail caches, so pages and folders open fast. Ticks drive optimization. Shows disk checks first.",
+        "Ticks all safe caches.",
+    ]
+    v.col("welcome", ui.Box { h: .Fill, pad: ui.Insets { left: 96.0, top: if small { 8.0 } else { 56.0 }, right: 96.0, bottom: 8.0 } }) { mut v =>
+        let big = ink(mut v, WHITE, if small { 32.0 } else { 48.0 }, ui.FACE_LIGHT)
+        para(mut v, "title", ["What is this PC for?"], if small { 44.0 } else { 80.0 }, big)
+        let grey = ink(mut v, GREY, 14.0, ui.FACE_REGULAR)
+        let said = wrap(mut v, "This only changes what is ticked at the start. You can change it later.", 14.0, ui.FACE_REGULAR, w)
+        para(mut v, "say", said.view_of(), 20.0, grey)
+        gap(mut v, "g1", if small { 8.0 } else { 28.0 })
+        for i in 0..3u64 {
+            let choice = i + 1
+            let on = s.choice == choice
+            let lines = wrap(mut v, about[i], 13.0, ui.FACE_REGULAR, std.num.min<f32>(w - 36.0, 560.0))
+            let pad: f32 = if small { 4.0 } else { 14.0 }
+            let height = 2.0 * pad + 28.0 + 18.0 * lines.len().to_f32()
+            v.stack_at("r", i, ui.Box { h: .Fixed { pt: height } }) { mut v =>
+                hit(mut v, "action", 6.0, .Choose(choice))
+                v.describe_radio(on)
+                v.describe_label("${names[i]}. ${about[i]}")
+                v.row("look", ui.Box { h: .Fill, gap: 16.0, pad: ui.Insets { left: 0.0, top: pad, right: 0.0, bottom: 0.0 } }) { mut v =>
+                    v.decorative()
+                    v.col("dot", ui.Box { w: .Fixed { pt: 20.0 }, pad: ui.Insets { left: 0.0, top: 4.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                        let ring = v.style(ui.Style { radius: 10.0, border_w: if on { 6.0 } else { 1.5 }, border: .Some(rgb(if on { RED } else { EDGE })) })
+                        v.rect("ring", ui.Box { w: .Fixed { pt: 20.0 }, h: .Fixed { pt: 20.0 }, style: ring })
+                    }
+                    v.col("tx", ui.Box {}) { mut v =>
+                        let name = ink(mut v, WHITE, 20.0, ui.FACE_REGULAR)
+                        para(mut v, "n", [names[i].clone()], 28.0, name)
+                        let note = ink(mut v, GREY, 13.0, ui.FACE_REGULAR)
+                        para(mut v, "d", lines.view_of(), 18.0, note)
+                    }
+                }
+            }
+        }
+        gap(mut v, "g2", if small { 8.0 } else { 28.0 })
+        v.row("acts", ui.Box { h: .Fixed { pt: 36.0 }, gap: 8.0 }) { mut v =>
+            button(mut v, Btn { key: "go", label: "Continue", kind: GO, msg: .Continue })
+            button(mut v, Btn { key: "skip", label: "Skip", kind: TXT, msg: .Skip })
+        }
+    }
+}
+
+/// The whole window. The top 32 pt belong to the title bar: nothing there can be pressed.
+pub fn draw(s: State, mut v: ui.View<Msg>) {
+    let black = v.style(ui.Style { bg: .Some(rgb(0x000000u32)), radius: corner_radius(s.square) })
+    v.col("root", ui.Box { h: .Fill, style: black }) { mut v =>
+        gap(mut v, "bar", BAR_H)
+        if !(s.ask is .None) { ask_view(s, mut v) }
+        else if s.welcome { welcome_view(s, mut v) }
+        else { app_view(s, mut v) }
+    }
+}

@@ -1,0 +1,32 @@
+/// Draws one screen of the setup with made-up values, for the pictures in shots/. A separate program
+/// that is not part of wincare-setup.exe. build.ps1 -Shots builds and runs it.
+namespace setup.render
+
+fn scene(name: str) -> setup.State {
+    let s = setup.State.start(name == "remove")
+    s.dir = "C:\\Program Files\\wincare"
+    s.checked = true
+    s.need = 4000000
+    s.free = 412 * 1073741824
+    match name {
+        "warning" => { s.dir = "C:\\Tools\\wincare"; s.warn = true }
+        "unticked" => s.admin = false
+        "installing" => { s.screen = .Installing; s.step = 2 }
+        "installed" => s.screen = .Installed
+        "error" => { s.screen = .Problem; s.problem = "Close wincare first, then try again." }
+        "removing" => { s.screen = .Removing; s.step = 1 }
+        "removed" => s.screen = .Removed
+        _ => ()
+    }
+    s
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, setup.Win } {
+        let name = std.sys.Env.var("WCS_SHOT") ?? "ready"
+        let logo: Vec<u8> = try { std.sys.Fs.read(std.sys.Env.var("WCS_LOGO") ?? "")? } catch { std.sys.IoError { .. } => [] }
+        provide { setup.CornerSys, ui.WindowHost, ui.desktop.DesktopSys, ui.desktop.Host.Live } {
+            setup.run_window(scene(name), logo)
+        }
+    }
+}

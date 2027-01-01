@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-WinCare engine: scan (read-only), clean or change selected Windows items, and undo changes.
+wincare engine: scan (read-only), clean or change selected Windows items, and undo changes.
 .DESCRIPTION
   engine.ps1 scan                              read-only, reports every item
   engine.ps1 clean -Ids a,b,startup:<hash>     runs ONLY the named items
@@ -313,10 +313,10 @@ try {
         [void][IO.Directory]::CreateDirectory("$state\undo")
         if ($Command -ne 'scan') {
             try { $lock = [IO.File]::Open("$state\lock", 'OpenOrCreate', 'ReadWrite', 'None') }
-            catch { Stop-Engine 3 'WinCare is already working in another window. Wait until it has finished.' }
+            catch { Stop-Engine 3 'wincare is already working in another window. Wait until it has finished.' }
         }
     }
-} catch { Stop-Engine 3 "WinCare could not start safely: $($_.Exception.Message)" }
+} catch { Stop-Engine 3 "wincare could not start safely: $($_.Exception.Message)" }
 
 function Write-Log([string]$text) {
     if (-not $state) { return }
@@ -371,7 +371,7 @@ else {
         if (-not $desk -or (New-Object Security.Principal.NTAccount $desk).Translate([Security.Principal.SecurityIdentifier]).Value -ne $sid) { $otherUser = 'yes' }
     } catch { $otherUser = 'yes' }
 }
-$otherText = 'Not offered: WinCare runs as a different account than the person who is signed in, so it would change the wrong account.'
+$otherText = 'Not offered: wincare runs as a different account than the person who is signed in, so it would change the wrong account.'
 
 # ---------------------------------------------------------------- registry
 # .NET calls, not *-ItemProperty: value names from other software can contain wildcards.
@@ -536,7 +536,7 @@ function Get-SettingKey([string]$id) {
 function Get-Value([string]$id) {
     $s = $valueSettings[$id]
     $v = [string](& $s.get)
-    if ($v -cnotmatch "\A(?:$($s.valid))\z") { throw 'Windows gave an answer that WinCare does not know.' }
+    if ($v -cnotmatch "\A(?:$($s.valid))\z") { throw 'Windows gave an answer that wincare does not know.' }
     $v
 }
 function Test-Target([string]$id) {
@@ -720,7 +720,7 @@ function Remove-WindowsOld {
 function New-RestorePoint {
     $newest = { @(Invoke-System 'Get-ComputerRestorePoint' { Get-ComputerRestorePoint -ErrorAction Stop }) | Sort-Object SequenceNumber | Select-Object -Last 1 }
     $before = & $newest
-    [void](Invoke-System 'Checkpoint-Computer' { Checkpoint-Computer -Description 'WinCare' -RestorePointType MODIFY_SETTINGS -ErrorAction Stop -WarningAction SilentlyContinue })
+    [void](Invoke-System 'Checkpoint-Computer' { Checkpoint-Computer -Description 'wincare' -RestorePointType MODIFY_SETTINGS -ErrorAction Stop -WarningAction SilentlyContinue })
     $now = & $newest
     if ($now -and (-not $before -or $now.SequenceNumber -gt $before.SequenceNumber)) { return 'made' }
     if ($now) { return 'old' }
@@ -750,7 +750,7 @@ function Get-Refusal([string]$id) {
     if ($id -in $userItems -and $otherUser) { return $otherText }
     if ($id -in 'hibernate', 'ultimate') {
         $b = Test-Battery
-        if ($b -eq 'unknown') { return 'Not offered: WinCare could not check if this PC has a battery.' }
+        if ($b -eq 'unknown') { return 'Not offered: wincare could not check if this PC has a battery.' }
         if ($b) { return 'Not offered: this PC has a battery.' }
     }
     if ($id -in 'gamedvr', 'bgapps' -and (Test-Home)) { return 'Not supported on Windows Home.' }
@@ -766,7 +766,7 @@ function Get-Refusal([string]$id) {
 function Get-Detail([string]$id) {
     switch ($id) {
         'hibernate' { $f = Get-HiberFile; if ($f) { return "The hibernation file uses $([math]::Round($f.Length / 1GB, 1)) GB." } }
-        'powerundo' { if (Test-Saved 'powerplan') { return 'Goes back to the plan that was saved before WinCare changed it.' } else { return 'No plan was saved, so this selects Balanced, the Windows default.' } }
+        'powerundo' { if (Test-Saved 'powerplan') { return 'Goes back to the plan that was saved before wincare changed it.' } else { return 'No plan was saved, so this selects Balanced, the Windows default.' } }
         'power' { if ((Test-Battery) -eq $true) { return 'This PC has a battery. This plan makes it empty faster.' } }
     }
     ''
@@ -833,7 +833,7 @@ $health = [ordered]@{
         $g = Get-Cim 'Win32_DeviceGuard' 'root\Microsoft\Windows\DeviceGuard'
         if ($null -eq $g.VirtualizationBasedSecurityStatus) { throw 'no data' }
         $on = $g.VirtualizationBasedSecurityStatus -eq 2; $mi = $g.SecurityServicesRunning -contains 2
-        $(if ($on -and $mi) { 'ok' } else { 'warn' }); "Virtualization-based security is $(if ($on) { 'on' } else { 'off' }). Memory integrity is $(if ($mi) { 'on' } else { 'off' }). It protects the Windows kernel. WinCare never turns it off, although some games run a little slower with it."
+        $(if ($on -and $mi) { 'ok' } else { 'warn' }); "Virtualization-based security is $(if ($on) { 'on' } else { 'off' }). Memory integrity is $(if ($mi) { 'on' } else { 'off' }). It protects the Windows kernel. wincare never turns it off, although some games run a little slower with it."
     }
     mitigations = {
         $v = Invoke-System 'mitigations' { Read-Reg 'HKLM' 'SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management' 'FeatureSettingsOverride' }
@@ -939,7 +939,7 @@ function Protect-Settings {
     $text = try {
         if ((New-RestorePoint) -eq 'made') { 'A restore point was made before the change.' }
         else { 'No new restore point was made, because Windows makes only one each 24 hours. An older one exists.' }
-    } catch { "NO restore point was made: $($_.Exception.Message) You can still use Undo in WinCare." }
+    } catch { "NO restore point was made: $($_.Exception.Message) You can still use Undo in wincare." }
     Write-Record 'note' (Format-Text $text); Write-Log $text
 }
 function Invoke-Item([string]$id) {

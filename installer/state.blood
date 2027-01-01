@@ -1,0 +1,139 @@
+/// What the setup window knows and how each message changes it. Nothing here touches the PC.
+namespace setup
+
+@derive(Copy, Eq) pub enum Screen { Ready, Installing, Installed, Problem, Remove, Removing, Removed }
+
+@derive(Copy, Eq) pub enum Msg {
+    Poll
+    Change
+    ToggleAdmin
+    Install
+    Open
+    Retry
+    Cancel
+    Remove
+    Close       // the close button of the window
+}
+
+/// What has to happen outside the window after a message.
+@derive(Copy, Eq) pub enum Act { None, Poll, Pick, Probe, Install, Uninstall, Open, Quit }
+
+pub const MAX_QUIET: u64 = 5000 // polls, which is at least five minutes
+
+pub struct State {
+    screen: setup.Screen = .Ready
+    uninstall: bool = false     // this exe is uninstall.exe
+    dir: str = ""               // the folder in the field, checked by the script
+    picked: str = ""            // a folder from the picker that is not checked yet
+    free: u64 = 0
+    need: u64 = 0               // bytes that the app and the uninstaller take
+    warn: bool = false          // others can change a folder above
+    checked: bool = false       // the script accepted the folder
+    admin: bool = true          // "Always run as administrator"
+    step: u64 = 0
+    link: str = ""              // the Start menu shortcut
+    problem: str = ""
+    busy: bool = false          // a script runs
+    focus_cancel: bool = false
+    logo: ui.ImageId = ui.ImageId.none()
+    child: u64 = 0
+    square: bool = true         // no rounded corners (also until the window exists)
+    quiet: u64 = 0              // polls without a word from the script
+    pending: std.bytes.Bytes = std.bytes.Bytes.new()
+}
+
+pub fn State.start(uninstall: bool) -> setup.State {
+    setup.State { uninstall, screen: if uninstall { .Remove } else { .Ready }, focus_cancel: uninstall }
+}
+
+/// Changes the state for one message and says what has to happen outside.
+pub fn update(mut s: setup.State, msg: setup.Msg) -> setup.Act {
+    if msg is .Poll { return .Poll }
+    // Closing now would cut the script off from the window: its result would be lost.
+    if msg is .Close {
+        return if s.busy && !(s.screen is .Ready || s.screen is .Remove) { .None } else { .Quit }
+    }
+    if s.busy { return .None }
+    match msg {
+        .Change => if s.screen is .Ready { return .Pick }
+        .ToggleAdmin => if s.screen is .Ready { s.admin = !s.admin }
+        .Install => if s.screen is .Ready && s.checked { s.screen = .Installing; s.step = 1; return .Install }
+        .Open => if s.screen is .Installed { return .Open }
+        .Retry => if s.screen is .Problem {
+            if s.uninstall {
+                s.screen = .Remove
+                s.focus_cancel = true
+            } else {
+                s.screen = .Ready
+                s.checked = false
+                s.picked = ""
+                return .Probe
+            }
+        }
+        .Cancel => if s.screen is .Remove || s.screen is .Removed { return .Quit }
+        .Remove => if s.screen is .Remove { s.screen = .Removing; return .Uninstall }
+        .Poll | .Close => ()
+    }
+    .None
+}
+
+fn fail_with(mut s: setup.State, move text: str) {
+    s.problem = move text
+    s.screen = .Problem
+}
+
+/// Takes one line from the script. Unknown or broken lines are ignored.
+pub fn apply_line(mut s: setup.State, line: str) {
+    let cut = line.find_from("|", 0) ?? line.len()
+    let word = line[0..cut].clone()
+    let rest = if cut < line.len() { line[cut + 1..line.len()].clone() } else { "" }
+    match word {
+        "dir" => { s.dir = rest; s.picked = "" }
+        "free" => s.free = std.num.parse_u64(rest) ?? 0
+        "warn" => s.warn = rest == "1"
+        "ok" => { s.checked = true; s.screen = .Ready }
+        "step" => s.step = std.num.parse_u64(rest) ?? s.step
+        "installed" => { s.link = rest; s.screen = .Installed }
+        "removed" => s.screen = .Removed
+        "problem" => fail_with(mut s, rest)
+        _ => ()
+    }
+}
+
+/// Handles the complete lines that arrived and keeps an unfinished one.
+pub fn take_lines(mut s: setup.State) {
+    let end: u64 = 0
+    for i in 0..s.pending.len() { if s.pending.view_of()[i] == 10u8 { end = i + 1 } }
+    if end == 0 { return }
+    let text: str = std.text.from_utf8_slice(s.pending.view_of()[0..end]) ?? ""
+    let rest = s.pending.view_of()[end..s.pending.len()].to_vec()
+    s.pending.clear()
+    s.pending.push_bytes(rest)
+    for line in text.lines() { apply_line(mut s, line.trim()) }
+}
+
+/// The script is gone. Without its last line it did not finish, and that must be visible.
+pub fn finish(mut s: setup.State) {
+    s.busy = false
+    s.child = 0
+    s.pending.clear()
+    let done = match s.screen {
+        .Ready => s.checked
+        .Installing | .Removing => false
+        _ => true
+    }
+    if !done { fail_with(mut s, "The setup stopped before it finished. Try again.") }
+}
+
+/// The name of the running exe decides whether it installs or removes.
+pub fn is_uninstaller(path: str) -> bool {
+    std.text.ascii_upper_str(path).ends_with("\\UNINSTALL.EXE")
+}
+
+/// "412 GB" for much room, "3.5 GB" for little, "2 MB" for small things.
+pub fn size_text(bytes: u64) -> str {
+    let gb: u64 = 1073741824
+    if bytes >= 10 * gb { "${bytes / gb} GB" }
+    else if bytes >= gb { "${bytes / gb}.${(bytes % gb) * 10 / gb} GB" }
+    else { "${(bytes + 1048575) / 1048576} MB" }
+}

@@ -1,0 +1,114 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>wincare design mockup</title>
+<style>
+:root{--bg:#000;--ctl:#1C1C1C;--edge:#707070;--t1:#FAFAFA;--t2:#A6A6A6;--t3:#858585;--red:#E8152D;--rest:#2E2E2E}
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:#2a2a2a;color:var(--t1);font:14px/20px "Segoe UI Variable Text","Segoe UI",sans-serif;padding:24px;font-variant-numeric:tabular-nums}
+body.one{padding:0}h2.cap{font:600 14px/20px "Segoe UI";margin:24px 0 8px}body.one h2.cap{display:none}
+.win{border-radius:16px;overflow:hidden;width:960px;background:var(--bg);position:relative}
+.tb{height:32px;display:flex;justify-content:flex-end;color:var(--t2)}.tb b{width:46px;text-align:center;font:10px/32px "Segoe Fluent Icons","Segoe MDL2 Assets"}
+.app{height:640px;display:flex;overflow:hidden}
+.win.min{width:720px}.win.min .app{height:440px}
+.i{font:16px/20px "Segoe Fluent Icons","Segoe MDL2 Assets";width:16px;flex:none;text-align:center}
+.rail{width:184px;flex:none;padding:8px 0 24px 32px;display:flex;flex-direction:column}
+.brand{font-weight:600;font-size:16px;line-height:24px;margin-bottom:32px}
+.nav{height:36px;display:flex;align-items:center;gap:12px;color:var(--t3);position:relative}
+.nav.on{color:var(--t1);font-weight:600}.nav.on:before{content:"";position:absolute;left:-16px;width:3px;height:16px;background:var(--red)}
+.nav em{font-style:normal;font-weight:400;font-size:13px;color:var(--t3)}
+.quiet{color:var(--t3);font-size:12px;line-height:16px}.rail .quiet{margin-top:auto}
+.main{flex:1;min-width:0;padding:0 32px 24px 40px;display:flex;flex-direction:column}
+.top{display:flex;align-items:flex-start;justify-content:space-between;gap:24px}
+.big{font:300 72px/80px "Segoe UI Variable Display","Segoe UI Light","Segoe UI";letter-spacing:-2px;margin-left:-4px;white-space:nowrap}
+.big.s{font-size:48px;line-height:80px;letter-spacing:-1px;margin-left:-2px}
+.red{color:var(--red)}.big small{font-size:32px;letter-spacing:0;margin-left:8px}
+.acts{display:flex;gap:8px;padding-top:28px}
+.btn{height:36px;padding:0 16px;border-radius:6px;background:var(--ctl);color:var(--t1);display:inline-flex;align-items:center;font-weight:600;white-space:nowrap}
+.btn.go{background:var(--red);color:#fff}.btn.txt{background:none;color:var(--t2);font-weight:400;padding:0 12px}.btn.off{background:var(--ctl);color:var(--t3);font-weight:400}
+.btn.sm{height:32px;padding:0 12px;font-size:13px}
+.focus{outline:1.5px solid #fafafacc;outline-offset:3px}
+.say{color:var(--t2);max-width:600px}.cap2{display:flex;justify-content:space-between;gap:24px}.cap2 .say{max-width:none}.row .btn.sm{margin:-6px 0}
+.strip{display:flex;gap:2px;height:12px;margin-top:20px;flex:none}.strip i{display:block;background:var(--rest);min-width:3px}.strip i.r{background:var(--red)}
+.tabs{display:flex;gap:24px;margin-top:28px;height:32px;align-items:center;color:var(--t3);flex:none}.tabs b{color:var(--t1);font-weight:600}
+.tabs u{margin-left:auto;text-decoration:none;color:var(--t2)}.win.inst{width:560px}.win.inst .app{height:448px}.ins{flex:1;padding:8px 40px 40px;display:flex;flex-direction:column}.ins .go{height:48px;border-radius:12px;justify-content:center;font-size:15px}.field{display:flex;align-items:center;gap:8px;height:48px;background:var(--ctl);border-radius:12px;padding:0 8px 0 16px}.field span:first-child{flex:1}.pick{display:flex;gap:16px;padding:14px 0;cursor:pointer}.pick .n{font-size:20px;line-height:28px}.rad{width:20px;height:20px;border-radius:50%;border:1.5px solid var(--edge);margin-top:4px;flex:none}.rad.on{border:6px solid var(--red)}
+.list{margin-top:8px;flex:none}
+.row{min-height:36px;display:flex;gap:12px;padding:8px 0;align-items:flex-start}
+.open{padding-bottom:12px}
+.cb{width:20px;height:20px;border-radius:4px;border:1.5px solid var(--edge);flex:none;display:flex;align-items:center;justify-content:center;font:13px/20px "Segoe Fluent Icons","Segoe MDL2 Assets"}
+.cb.on{border-color:var(--red);color:var(--red)}
+.slot{width:20px;flex:none;display:flex;justify-content:center;color:var(--t3)}
+.tx{flex:1;min-width:0}.n{display:block}.d{display:block;color:var(--t2);font-size:13px;line-height:18px;max-width:560px}
+.w{display:flex;gap:8px;font-size:13px;line-height:18px;color:var(--t2);max-width:560px}.w .i{font-size:12px;line-height:18px;width:12px;color:var(--t1)}.w b{font-weight:600;color:var(--t1)}
+.v{color:var(--t2);white-space:nowrap;text-align:right}.v.red{color:var(--red)}.dim{color:var(--t3)}
+.chev{font:10px/20px "Segoe Fluent Icons","Segoe MDL2 Assets";color:var(--t3);width:12px;flex:none}
+.pg{display:flex;align-items:center;gap:8px;color:var(--t3);font-size:13px;margin-top:auto;margin-left:-12px}
+.kv{display:flex;gap:16px;padding:7px 0;font-size:14px}.kv .k{width:188px;flex:none}.kv .x{flex:1;color:var(--t2);font-size:13px}.kv .slot{width:16px}
+.spin{width:16px;height:16px;margin:2px;border-radius:50%;border:2px solid var(--red);border-right-color:transparent}
+.ask{padding:0 96px 24px 96px;flex:1;display:flex;flex-direction:column}
+.ask .list .row{padding:6px 0;min-height:32px}
+.banner{display:flex;gap:12px;margin-top:12px;color:var(--t1);font-size:13px;line-height:18px;max-width:560px}
+</style></head><body><div id="out"></div><script>
+const I={clean:"E74D",check:"E73E",warn:"E7BA",del:"E74D",info:"E946",lock:"E72E",minus:"E738",x:"E711",down:"E70D",up:"E70E",dot:"E823"};
+const i=(n,c="")=>`<span class="i ${c}">&#x${I[n]};</span>`, btn=(t,c="")=>`<span class="btn ${c}">${t}</span>`;
+const cb=o=>`<span class="cb ${o?"on":""}">${o?"&#xE73E;":""}</span>`, slot=(n,c="")=>`<span class="slot">${i(n,c)}</span>`;
+const warn=(t,p="",ic="warn")=>`<span class="w">${i(ic)}<span>${p?`<b>${p}</b> `:""}${t}</span></span>`;
+const row=o=>`<div class="row ${o.open?"open":""}">${o.mark??cb(o.on)}<span class="tx"><span class="n ${o.nc||""}">${o.name}</span>${o.what?`<span class="d">${o.what}</span>`:""}${o.warn||""}</span><span class="v ${o.on&&!o.vc?"red":""} ${o.vc||""}">${o.val||""}</span>${o.act||""}${o.flat?"":`<span class="chev">&#x${o.open?I.up:I.down};</span>`}</div>`;
+const list=(...r)=>`<div class="list">${r.join("")}</div>`;
+const tabs=(a,k)=>`<div class="tabs">${a.map((t,n)=>n==k?`<b>${t}</b>`:`<span>${t}</span>`).join("")}<u>Tick all</u></div>`;
+const pg=(p,n)=>`<div class="pg">${btn("Previous",p==1?"txt dim":"txt")}<span>Page ${p} of ${n}</span>${btn("Next","txt")}</div>`;
+const NAV=["Clean","Optimize","Startup","Health"];
+const app=(k,top,acts,rest,meta="")=>`<div class="app"><div class="rail"><div class="brand">wincare</div>${NAV.map((n,x)=>`<div class="nav ${x==k?"on":""}">${n}${x==3&&meta?`<em>${meta}</em>`:""}</div>`).join("")}<div class="quiet">Scanning only looks. It never changes anything.</div></div><div class="main"><div class="top">${top.split("<!>")[0]}<div class="acts">${acts}</div></div>${top.split("<!>")[1]}${rest}</div></div>`;
+const ask=(b)=>`<div class="app"><div class="ask">${b}</div></div>`;
+const A=[["Your temporary files",412],["Thumbnail and icon cache",96],["Graphics shader cache",233],["Crash files and error reports",18],["Browser caches",640],["Windows temporary files",127],["Windows Update downloads",310]];
+const strip=(on,big=[])=>`<div class="strip">${A.map(a=>`<i class="${on.includes(a[0])?"r":""}" style="flex:${a[1]}"></i>`).join("")}<i class="${big.includes("r")?"r":""}" style="flex:3277"></i><i class="${big.includes("w")?"r":""}" style="flex:18842"></i></div>`;
+const all=A.map(a=>a[0]), DO=row({mark:cb(1),on:0,name:"Delivery Optimization cache",val:"Size not known"});
+const safe=(open)=>A.map(a=>row({on:1,name:a[0],val:a[1]+" MB",open:a[0]==open,what:a[0]==open?"Saved page parts of Chrome, Edge, Brave and Firefox. Passwords, cookies and history stay. Close the browsers first.":""})).join("")+DO;
+const S={};
+S["1 Before a scan"]=app(0,`<div class="big s">What can go?</div><!><div class="say">A scan finds files you can delete, settings you can change and programs that start with Windows.</div>`,btn("Scan","go"),
+ tabs(["Safe to clean","Think first"],0)+list(...[...all,"Delivery Optimization cache"].map(n=>row({mark:cb(1),name:n,val:""}))));
+S["2 Scanning"]=app(0,`<div class="big s">Scanning</div><!><div class="say">5 of 43 checks finished. Nothing is changed.</div>`,"",
+ tabs(["Safe to clean","Think first"],0)+list(...A.slice(0,4).map(a=>row({on:1,name:a[0],val:a[1]+" MB",flat:1})),row({mark:'<span class="spin"></span>',name:"Browser caches",val:"Checking",flat:1}),...["Windows temporary files","Windows Update downloads","Delivery Optimization cache"].map(n=>row({mark:slot("minus"),name:n,nc:"dim",flat:1}))));
+S["3 Clean"]=app(0,`<div class="big red">1.8<small>GB</small></div><!><div class="cap2"><div class="say">leaves this PC if you clean the 8 ticked items</div><div class="say dim">21.6 GB more in Think first</div></div>`,btn("Scan again")+btn("Clean 8 items","go"),
+ strip(all)+tabs(["Safe to clean","Think first"],0)+list(safe("")),"2");
+S["4 Clean, one item open"]=app(0,`<div class="big red">1.8<small>GB</small></div><!><div class="cap2"><div class="say">leaves this PC if you clean the 8 ticked items</div><div class="say dim">21.6 GB more in Think first</div></div>`,btn("Scan again")+btn("Clean 8 items","go"),
+ strip(all)+tabs(["Safe to clean","Think first"],0)+list(safe("Browser caches")),"2");
+const pick=["Your temporary files","Browser caches","Windows temporary files","Windows Update downloads"];
+const P1=warn("You cannot get these files back.","Permanent.","del"),P2=warn("You cannot go back to the previous Windows version, and files in that folder are lost.","Permanent.","del");
+S["5 Think first"]=app(0,`<div class="big red">23.1<small>GB</small></div><!><div class="say">leaves this PC if you clean the 6 ticked items</div>`,btn("Scan again")+btn("Clean 6 items","go"),
+ strip(pick,["r","w"])+tabs(["Safe to clean, 4 ticked","Think first, 2 ticked"],1)+list(row({on:1,name:"Recycle Bin",val:"3.2 GB",warn:P1}),row({on:1,name:"Previous Windows version",val:"18.4 GB",warn:P2}),row({on:0,name:"Old Windows components",val:"Size not known",warn:warn("You may not be able to uninstall recent updates after this.")})),"2");
+const av="Available";
+S["6 Optimize"]=app(1,`<div class="big s">1 setting ticked</div><!><div class="say">wincare tries to make a restore point first. You can undo a changed setting.</div>`,btn("Scan again")+btn("Run 1 item","go"),
+ tabs(["Standard","Advanced"],1)+list(
+ row({on:1,name:"Turn off hibernation",val:"6.3 GB",warn:warn("Also turns off fast startup, so a cold start can be slower.")}),
+ row({mark:slot("minus"),name:"Turn off reserved storage",val:"Changed",act:btn("Undo","sm"),warn:warn("A Windows update can fail if the disk is full.")}),
+ row({on:0,name:"Turn off game recording",val:av,warn:warn("All Windows game recording stops. Settings can say that an organization manages this.")}),
+ row({on:0,name:"Stop background Store apps",val:av,warn:warn("Mail, calendar, alarm and message apps can stop their notifications.")}),
+ row({on:0,name:"Ultimate Performance power plan",val:av,warn:warn("The PC uses more power and becomes hotter. Not for AMD X3D processors with two core groups.")}),
+ row({on:0,name:"Turn off last access times",val:av,warn:warn("Some backup programs use this time.")}))+pg(1,2),"2");
+S["7 Startup"]=app(2,`<div class="big s">4 start with Windows</div><!><div class="say">Tick the ones you want to turn off. Keep security, driver and accessibility programs on.</div>`,btn("Scan again")+btn("Turn off 1 program","go"),
+ `<div style="height:20px"></div>`+list(
+ row({on:0,name:"Cloud drive sync",val:"Your account"}),row({on:1,name:"Game launcher",val:"Your account",vc:"plain"}),row({on:0,name:"Audio driver panel",val:"All accounts"}),row({on:0,name:"Printer monitor",val:"All accounts"}),
+ row({mark:slot("minus"),name:"Chat helper",nc:"dim",val:"Off",act:btn("Undo","sm")}),row({mark:slot("info"),name:"notes.lnk",nc:"dim",val:"Unknown state"})),"2");
+const kv=(ic,k,v)=>`<div class="kv"><span class="slot">${ic?i(ic):""}</span><span class="k">${k}</span><span class="x">${v}</span></div>`;
+S["8 Health"]=app(3,`<div class="big s">2 things to look at</div><!><div class="say">wincare only reads these 17 values. It never changes them.</div>`,btn("Scan again"),
+ `<div class="list" style="margin-top:28px">${kv("warn","Time since the last start",`<span style="color:var(--t1)">Windows started 12 days and 4 hours ago. Restart the PC. That finishes updates and clears problems.</span>`)}${kv("warn","Page file",`<span style="color:var(--t1)">The page file has a manual setting. Let Windows manage it: advanced system settings, Performance, Advanced, Virtual memory.</span>`)}</div><div class="list" style="margin-top:20px">${kv("","Disk health","Example SSD 1 TB: healthy, wear 3%, temperature 38 C.")}${kv("","Free memory","46% of 16 GB is available.")}${kv("","Protection","Defender real-time protection is on. Windows Update is allowed. SmartScreen is on. User Account Control is on.")}${kv("","Kernel protection","Virtualization-based security is on. Memory integrity is on. It protects the Windows kernel. wincare never turns it off, although some games run a little slower with it.")}${kv("","Processor protection","Processor protection uses the Windows default.")}${kv("info","Start time","Not available on this PC.")}</div>`+pg(1,2),"2");
+const pl=(n,v,w="")=>row({mark:"",on:1,name:n,val:v,warn:w,flat:1});
+S["9 Confirmation"]=ask(`<div class="big red">23.1<small>GB</small></div><div class="say" style="color:var(--t1)">Delete exactly these 6 items? They do not go to the Recycle Bin.</div><div class="acts" style="padding-top:20px">${btn("Cancel","focus")}${btn("Yes, delete these 6","go")}</div><div style="height:20px"></div>`+list(pl("Recycle Bin","3.2 GB",P1),pl("Previous Windows version","18.4 GB",P2),...A.filter(a=>pick.includes(a[0])).map(a=>pl(a[0],a[1]+" MB"))));
+S["10 Second confirmation"]=ask(`<div style="height:96px"></div><div class="big s" style="white-space:normal;line-height:56px;max-width:640px">Delete the previous Windows version forever?</div><div class="say" style="margin-top:20px;color:var(--t1)">This is the second question, because it is permanent. You cannot go back to the previous Windows version, and every file in Windows.old is lost.</div><div class="say" style="margin-top:12px">These run too: Recycle Bin, Your temporary files, Browser caches, Windows temporary files, Windows Update downloads.</div><div class="acts" style="padding-top:32px">${btn("Cancel","focus")}${btn("Yes, delete it forever","go")}</div>`);
+S["11 Working"]=app(0,`<div class="big s">Item 2 of 6</div><!><div class="say">Do not turn off the PC. If you close the window, the job still finishes in the background.</div>`,"",
+ `<div style="height:28px"></div>`+list(row({mark:slot("check"),name:"Your temporary files",nc:"dim",val:"412 MB freed",vc:"dim",flat:1}),row({mark:'<span class="spin"></span>',on:1,name:"Browser caches",val:"640 MB",flat:1}),...[["Windows temporary files","127 MB"],["Windows Update downloads","310 MB"],["Recycle Bin","3.2 GB"],["Previous Windows version","18.4 GB"]].map(a=>row({mark:`<span class="slot"></span>`,on:1,name:a[0],val:a[1],flat:1}))),"2");
+S["12 Finished with problems"]=app(0,`<div class="big">22.3<small>GB freed</small></div><!><div class="say" style="color:var(--t1)">Finished with problems. 1 failed. 1 only partly done.</div>`,btn("Scan again")+btn("Close"),
+ `<div style="height:28px"></div>`+list(row({mark:slot("x","red"),on:1,name:"Windows Update downloads",val:"Failed",what:"Access to the folder was denied.",flat:1}),row({mark:slot("warn","red"),on:1,name:"Browser caches",val:"Partly done, 512 MB freed",what:"Files that are in use were skipped.",flat:1}),...[["Your temporary files","412 MB freed"],["Windows temporary files","127 MB freed"],["Recycle Bin","3.2 GB freed"],["Previous Windows version","18.1 GB freed"]].map(a=>row({mark:slot("check"),name:a[0],nc:"dim",val:a[1],vc:"dim",flat:1}))),"2");
+S["13 Smallest window"]=app(0,`<div class="big red">1.8<small>GB</small></div><!><div class="cap2"><div class="say">leaves this PC if you clean the 8 ticked items</div><div class="say dim">21.6 GB more in Think first</div></div>`,btn("Scan again")+btn("Clean 8 items","go"),
+ strip(all)+tabs(["Safe to clean","Think first"],0)+list(...A.slice(0,4).map(a=>row({on:1,name:a[0],val:a[1]+" MB"})))+pg(1,2),"2");
+const rad=(o,n,d)=>`<div class="pick"><span class="rad ${o?"on":""}"></span><span class="tx"><span class="n">${n}</span><span class="d">${d}</span></span></div>`;
+S["14 First launch"]=ask(`<div style="height:56px"></div><div class="big s">What is this PC for?</div><div class="say">This only changes what is ticked at the start. You can change it later.</div><div style="height:28px"></div>${rad(1,"Games","Keeps the graphics shader cache, so games load fast. Ticks drive optimization. Shows graphics checks first.")}${rad(0,"Work","Keeps browser and thumbnail caches, so pages and folders open fast. Ticks drive optimization. Shows disk checks first.")}${rad(0,"A bit of everything","Ticks all safe caches.")}<div class="acts" style="padding-top:28px">${btn("Continue","go")}${btn("Skip","txt")}</div>`);
+const ins=b=>`<div class="app"><div class="ins">${b}</div></div>`, logo=`<img src="../../assets/wincare.png" width="64" height="64" style="display:block">`;
+S["15 Installer"]=ins(`${logo}<div class="big s" style="margin-top:8px">Install wincare</div><div style="height:12px"></div><div class="field"><span>C:\\Program Files\\wincare</span>${btn("Change","sm txt")}</div><div class="quiet" style="margin:8px 0 12px 16px">Needs 2 MB. 412 GB free.</div><div class="row">${cb(1)}<span class="tx"><span class="n">Always run as administrator</span><span class="d">Needed for Windows files and settings. Windows asks you each time it starts.</span></span></div><div style="margin-top:auto"></div>${btn("Install","go")}`);
+S["16 Installing"]=ins(`${logo}<div class="big s" style="margin-top:8px">Installing</div><div style="height:12px"></div>${row({mark:slot("check"),name:"Copy wincare",nc:"dim",flat:1})}${row({mark:'<span class="spin"></span>',name:"Check the copy",flat:1})}${row({mark:`<span class="slot"></span>`,name:"Add it to the Start menu",nc:"dim",flat:1})}`);
+S["17 Installed"]=ins(`${logo}<div class="big s" style="margin-top:8px">Installed</div><div class="say">wincare is in the Start menu. To remove it, open Installed apps in Windows Settings.</div><div style="margin-top:auto"></div>${btn("Open wincare","go")}`);
+const out=document.getElementById("out"),q=new URLSearchParams(location.search).get("s");
+for(const[k,v]of Object.entries(S)){const id=k.split(" ")[0];if(q&&q!==id)continue;out.insertAdjacentHTML("beforeend",`<h2 class="cap">${k}</h2><div class="win ${id=="13"?"min":id>14?"inst":""}"><div class="tb"><b>&#xE921;</b><b>&#xE922;</b><b>&#xE8BB;</b></div>${v}</div>`)}
+if(q)document.body.className="one";
+window.over=[...document.querySelectorAll(".app")].map(a=>[...a.querySelectorAll("*")].some(e=>{const r=e.getBoundingClientRect(),b=a.getBoundingClientRect();return r.width&&(r.bottom>b.bottom+1||r.right>b.right+1)}));
+if(q)document.title="over:"+window.over;
+</script></body></html>

@@ -1,4 +1,4 @@
-/// Starts the engine and reads its answers. The engine text is inside the exe (engine_embed.blood,
+/// Starts the engine and reads its answers, and keeps the one saved setting. The engine text is inside the exe (engine_embed.blood,
 /// made by build.ps1) and goes to PowerShell through a pipe, so no script file is ever run from disk.
 namespace wincare
 
@@ -16,6 +16,50 @@ pub extern service Reg {
 // HKEY_CURRENT_USER is 0x80000001 widened to a pointer, so its high half is all ones on 64-bit.
 priv const HKCU: u64 = 0xFFFFFFFF80000001u64
 priv const KEY_QUERY_VALUE: u32 = 1u32
+
+/// The one thing wincare saves: what the user said this PC is for, as one word.
+pub extern service UseReg {
+    fn read(root: u64, @ptr sub: [u16], @ptr name: [u16], flags: u32, mut kind: u32, @ptr mut data: [u16], mut size: u32) -> i32 = "RegGetValueW"
+    fn write(root: u64, @ptr sub: [u16], @ptr name: [u16], kind: u32, @ptr data: [u16], size: u32) -> i32 = "RegSetKeyValueW"
+}
+
+priv const USE_KEY: str = "Software\\wincare"
+priv const USE_NAME: str = "Use"
+priv const RRF_RT_REG_SZ: u32 = 2u32
+priv const REG_SZ: u32 = 1u32
+
+/// The saved answer, or 0. Any program of the user can write this value while wincare may run as
+/// administrator, so it is not trusted: only a text value that is exactly games, work or all counts.
+pub fn read_use(subkey: str) -> u64 needs { UseReg } {
+    let data: [u16; 16] = [0u16; 16]
+    let kind: u32 = 0u32
+    let size: u32 = 32u32 // bytes of data
+    if UseReg.read(HKCU, wz(subkey), wz(USE_NAME), RRF_RT_REG_SZ, mut kind, mut data, mut size) != 0 { return 0 }
+    parse_use(data, size.to_u64())
+}
+
+/// The text of `bytes` bytes of a registry string. The last unit must be the only zero.
+pub fn parse_use(data: [u16], bytes: u64) -> u64 {
+    if bytes < 2 || bytes % 2 != 0 || bytes / 2 > data.len() { return 0 }
+    let n = bytes / 2 - 1
+    if data[n] != 0u16 { return 0 }
+    let word: str = ""
+    for i in 0..n {
+        if data[i] < 97u16 || data[i] > 122u16 { return 0 }
+        word.push_byte(data[i].to_u8())
+    }
+    use_of(word)
+}
+
+pub fn saved_use() -> u64 needs { UseReg } { read_use(USE_KEY) }
+
+/// Saves the answer. A failed write only means that the question comes again next time.
+pub fn write_use(subkey: str, choice: u64) -> bool needs { UseReg } {
+    let word = use_word(choice)
+    if word.is_empty() { return false }
+    let data = wz(word)
+    UseReg.write(HKCU, wz(subkey), wz(USE_NAME), REG_SZ, data.view_of(), (data.len() * 2).to_u32()) == 0
+}
 
 /// Per-user .NET Framework value names that make the elevated PowerShell's CLR load code from a
 /// folder a normal user can write: AssemblyPath and AssemblyPath2 move the base the CLR probes for
@@ -98,7 +142,7 @@ pub fn engine_args(act: Act) -> str {
         .Scan => "-Command scan"
         .Clean { ids, permanent } => if permanent { "-Command clean -Permanent -Ids '$ids'" } else { "-Command clean -Ids '$ids'" }
         .Undo { ids } => "-Command undo -Ids '$ids'"
-        .None | .Poll => ""
+        .None | .Poll | .Save { .. } => ""
     }
 }
 
@@ -157,9 +201,10 @@ fn release_child(h: u64) needs { std.sys.Process } {
 }
 
 /// Does the outside part of a message: starts the engine, or reads what it has written so far.
-pub fn perform(mut s: State, act: Act, mut cmds: ui.Cmds<Msg>) needs { std.sys.Process, WinDir, Reg } {
+pub fn perform(mut s: State, act: Act, mut cmds: ui.Cmds<Msg>) needs { std.sys.Process, WinDir, Reg, UseReg } {
     match act {
         .None => return
+        .Save { choice } => { let _ = write_use(USE_KEY, choice); return }
         .Poll => {
             if !s.busy { return }
             let status = MORE
@@ -183,7 +228,7 @@ pub fn perform(mut s: State, act: Act, mut cmds: ui.Cmds<Msg>) needs { std.sys.P
         }
         _ => {
             if clr_setting_present() {
-                s.problem = "Windows is set up in a way that could let another program run code inside WinCare while it has administrator rights (a .NET Framework AssemblyPath value for your account). For your safety nothing was done. Remove AssemblyPath and AssemblyPath2 under HKEY_CURRENT_USER\\Software\\Microsoft\\.NETFramework, then open WinCare again."
+                s.problem = "Windows is set up in a way that could let another program run code inside wincare while it has administrator rights (a .NET Framework AssemblyPath value for your account). For your safety nothing was done. Remove AssemblyPath and AssemblyPath2 under HKEY_CURRENT_USER\\Software\\Microsoft\\.NETFramework, then open wincare again."
                 finish(mut s)
                 return
             }

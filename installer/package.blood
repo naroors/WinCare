@@ -1,0 +1,23 @@
+Package {
+    name: "wincare_setup"
+    version: "0.3.0"
+    entry: "setup.main"
+    ffi: Ffi {
+        symbols: [
+            "GetSystemDirectoryW", "GetModuleFileNameW", "SetDefaultDllDirectories", "SetEnvironmentVariableW", "MessageBoxW",
+            "RegOpenKeyExW", "RegQueryValueExW", "RegCloseKey",
+            "FindResourceW", "LoadResource", "LockResource", "SizeofResource", "RtlMoveMemory",
+            "MoveFileExW", "RemoveDirectoryW", "SetCurrentDirectoryW",
+            "blood_win_hwnd_for_host", "DwmSetWindowAttribute", "IsZoomed", "IsWindowArranged",
+            "GetWindowRect", "GetDpiForWindow", "CreateRectRgn", "CreateEllipticRgn", "CombineRgn", "DeleteObject", "SetWindowRgn",
+        ]
+        windows: Link { libs: ["advapi32", "dwmapi", "gdi32"] }
+    }
+    windows: Windows { product: "wincare setup", description: "wincare setup", icon: "assets/wincare.ico" }
+    deps: [
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] },
+        Dep { name: "ui.app", source: .Blood, allow_ffi: true },
+        Dep { name: "ui.tokens", source: .Blood },
+        Dep { name: "ui.desktop", source: .Blood, allow_ffi: true },
+    ]
+}

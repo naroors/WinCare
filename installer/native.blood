@@ -1,0 +1,303 @@
+/// Windows calls: the start checks, the payload inside the exe and the PowerShell child.
+namespace setup
+
+pub extern service Win {
+    fn sysdir(mut buf: [u16]) -> u32 = "GetSystemDirectoryW"
+    fn module_path(module: u64, mut buf: [u16], size: u32) -> u32 = "GetModuleFileNameW"
+    fn dll_directories(flags: u32) -> i32 = "SetDefaultDllDirectories"
+    fn set_variable(@ptr name: [u16], @ptr value: Option<[u16]>) -> i32 = "SetEnvironmentVariableW"
+    fn message(window: u64, @ptr text: [u16], @ptr title: [u16], kind: u32) -> i32 = "MessageBoxW"
+    fn open_key(root: u64, @ptr sub: [u16], options: u32, access: u32, @ptr mut out: [u64]) -> i32 = "RegOpenKeyExW"
+    fn query_value(key: u64, @ptr name: [u16], reserved: u64, kind: u64, data: u64, size: u64) -> i32 = "RegQueryValueExW"
+    fn close_key(key: u64) -> i32 = "RegCloseKey"
+    fn find_resource(module: u64, name: u64, kind: u64) -> u64 = "FindResourceW"
+    fn load_resource(module: u64, resource: u64) -> u64 = "LoadResource"
+    fn lock_resource(data: u64) -> u64 = "LockResource"
+    fn resource_size(module: u64, resource: u64) -> u32 = "SizeofResource"
+    fn copy_memory(@ptr mut to: [u8], from: u64, count: u64) = "RtlMoveMemory"
+    fn move_file(@ptr from: [u16], @ptr to: Option<[u16]>, flags: u32) -> i32 = "MoveFileExW"
+    fn remove_directory(@ptr path: [u16]) -> i32 = "RemoveDirectoryW"
+    fn current_directory(@ptr path: [u16]) -> i32 = "SetCurrentDirectoryW"
+}
+
+pub const PAYLOAD_APP: u64 = 101  // RCDATA: wincare.exe, put in by build.ps1
+pub const PAYLOAD_LOGO: u64 = 102 // RCDATA: the logo as 128 x 128 RGBA pixels
+pub const LOGO_SIDE: u64 = 128
+pub const PAYLOAD_UNINSTALLER: u64 = 103 // RCDATA: uninstall.exe, the setup without the two exes in it
+
+/// Every variable that the UI library reads on Windows. It reads them when the window opens.
+pub const UI_VARIABLES: [str; 5] = [
+    "BLOOD_UI_HEADLESS_SCRIPT", "BLOOD_UI_PREFER_WARP", "BLOOD_UI_FORCE_WARP", "BLOOD_UI_CLEARTYPE", "BLOOD_UI_D3D12_DEBUG",
+]
+
+fn wide(text: str) -> Vec<u16> {
+    let out = std.utf16.utf8_to_utf16(text)
+    out.push(0u16)
+    out
+}
+
+/// Why the setup must not start, or "" when it may. The same rules as in the app (launch_guard.blood):
+/// the UI library has test switches that arrive as arguments or variables.
+pub fn start_problem(has_arguments: bool, names: [str]) -> str {
+    if has_arguments {
+        return "The setup was started with extra instructions (command line arguments). It accepts none, because another program could use them to control it. Nothing was done. Start it by opening the file."
+    }
+    for name in names {
+        let upper = std.text.ascii_upper_str(name)
+        let removed = false
+        for known in UI_VARIABLES { if upper == known { removed = true } }
+        if upper.starts_with("BLOOD_") && !removed {
+            return "A test variable for the Blood language is set in Windows (its name starts with BLOOD_). It can change how the setup works, so nothing was done. Remove it under Environment Variables in Windows, then try again."
+        }
+    }
+    ""
+}
+
+const CLR_KEY: str = "Software\\Microsoft\\.NETFramework"
+const CLR_NAMES: [str; 2] = ["AssemblyPath", "AssemblyPath2"]
+pub const CLR_PROBLEM: str = "Windows is set up in a way that could let another program run code inside the setup while it has administrator rights (a .NET Framework AssemblyPath value for your account). Nothing was done. Remove AssemblyPath and AssemblyPath2 under HKEY_CURRENT_USER\\Software\\Microsoft\\.NETFramework, then try again."
+
+/// A per-user .NET Framework AssemblyPath value would make the elevated PowerShell load code from a
+/// folder that a normal program can write (see engine_run.blood of the app).
+/// Checked at the start and again before every PowerShell child. `sub` is a key under HKCU.
+fn clr_setting_at(sub: str, names: [str]) -> bool needs { setup.Win } {
+    let key: [u64; 1] = [0u64]
+    if setup.Win.open_key(0xFFFFFFFF80000001u64, wide(sub), 0u32, 1u32, mut key) != 0 { return false }
+    let found = false
+    for name in names {
+        if setup.Win.query_value(key[0], wide(name), 0u64, 0u64, 0u64, 0u64) == 0 { found = true }
+    }
+    let _ = setup.Win.close_key(key[0])
+    found
+}
+
+/// Checks how the setup was started. Says false, after a message, when it must not go on.
+pub fn start_is_safe() -> bool needs { std.sys.Env, setup.Win } {
+    let _ = setup.Win.dll_directories(0x800u32) // DLLs only from System32
+    for name in UI_VARIABLES { let _ = setup.Win.set_variable(wide(name), .None) }
+    let names: Vec<str> = []
+    for entry in std.sys.Env.vars() { names.push(entry.0.clone()) }
+    let problem = start_problem(std.sys.Env.arg_bytes(0) is .Some(_), names)
+    if problem.is_empty() && clr_setting_at(CLR_KEY, CLR_NAMES) { problem = CLR_PROBLEM }
+    if problem.is_empty() { return true }
+    let _ = setup.Win.message(0, wide(problem), wide("wincare setup"), 48u32) // warning sign and OK button
+    false
+}
+
+fn utf16_text(buf: [u16], n: u64) -> str { std.utf16.utf16_to_utf8_strict(buf[0..n]) ?? "" }
+
+/// The full path of this exe, or "".
+pub fn own_path() -> str needs { setup.Win } {
+    let buf: Vec<u16> = Vec.filled<u16>(32768, 0u16)
+    let n = setup.Win.module_path(0, mut buf, 32768u32).to_u64()
+    if n == 0 || n >= 32768 { return "" }
+    utf16_text(buf, n)
+}
+
+/// The Windows system folder, asked from Windows itself and not from a variable.
+pub fn system_dir() -> str needs { setup.Win } {
+    let buf: [u16; 260] = [0u16; 260]
+    let n = setup.Win.sysdir(mut buf).to_u64()
+    if n < 3 || n >= 260 { return "" }
+    utf16_text(buf, n)
+}
+
+fn windows_dir(sys: str) -> str { sys[0..sys.find_from("\\", 3) ?? sys.len()].clone() }
+
+pub fn payload_size(id: u64) -> u64 needs { setup.Win } {
+    let found = setup.Win.find_resource(0, id, 10u64) // 10: RT_RCDATA
+    if found == 0 { return 0 }
+    setup.Win.resource_size(0, found).to_u64()
+}
+
+/// The bytes of one resource of this exe, or none.
+pub fn payload(id: u64) -> Vec<u8> needs { setup.Win } {
+    let none: Vec<u8> = []
+    let found = setup.Win.find_resource(0, id, 10u64)
+    if found == 0 { return none }
+    let n = setup.Win.resource_size(0, found).to_u64()
+    let data = setup.Win.lock_resource(setup.Win.load_resource(0, found))
+    if n == 0 || data == 0 { return none }
+    let out: Vec<u8> = Vec.filled<u8>(n, 0u8)
+    setup.Win.copy_memory(mut out, data, n)
+    out
+}
+
+/// The child's environment: fixed system paths, no profiler, and the values of the setup as data.
+pub fn child_env(sys: str, dir: str, picked: str, admin: bool, warned: bool, self_path: str) -> Vec<str> {
+    let windows = windows_dir(sys)
+    let drive = sys[0..2].clone()
+    [
+        "SystemRoot=$windows", "windir=$windows", "SystemDrive=$drive", "PATH=$sys",
+        "ProgramData=$drive\\ProgramData", "ALLUSERSPROFILE=$drive\\ProgramData", "TEMP=$windows\\Temp", "TMP=$windows\\Temp",
+        "PSModulePath=$sys\\WindowsPowerShell\\v1.0\\Modules", "PSModuleAnalysisCachePath=NUL", "COR_ENABLE_PROFILING=0",
+        "WCS_DIR=$dir", "WCS_PICKED=$picked", "WCS_ADMIN=${if admin { "1" } else { "0" }}", "WCS_SELF=$self_path",
+        "WCS_WARNED=${if warned { "1" } else { "0" }}",
+    ]
+}
+
+// The first line of the input is the payload (two files as base64, or empty); the rest is the script.
+const BOOT: str = "$$p = [Console]::In.ReadLine(); & ([ScriptBlock]::Create([Console]::In.ReadToEnd())) -Payload $$p -Action "
+
+/// Starts PowerShell with the script on its input and returns a handle, or 0. It cannot be started
+/// "detached": without a console Windows PowerShell exits and does nothing.
+fn start_child(s: setup.State, action: str) -> u64 needs { std.sys.Process, setup.Win } {
+    let sys = system_dir()
+    let self_path = own_path()
+    if sys.is_empty() || self_path.is_empty() { return 0 }
+    let line: str = ""
+    if action == "install" {
+        let bytes = payload(PAYLOAD_APP)
+        let remover = payload(PAYLOAD_UNINSTALLER)
+        if bytes.is_empty() || remover.is_empty() { return 0 }
+        line = std.enc.base64_str(bytes, std.enc.Base64.Standard)
+        line.push(" ")
+        line.push(std.enc.base64_str(remover, std.enc.Base64.Standard))
+    }
+    let cmd = std.sys.command("$sys\\WindowsPowerShell\\v1.0\\powershell.exe")
+    for a in ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", "$BOOT$action"] { std.sys.arg(mut cmd, a.clone()) }
+    std.sys.in_dir(mut cmd, sys)
+    cmd.env = .Some(child_env(sys, s.dir, s.picked, s.admin, s.warn && s.checked, self_path))
+    let options = std.sys.SpawnOptions {
+        stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: false, reset_sigpipe: true, detached: false,
+    }
+    try {
+        let child = std.sys.spawn_io(cmd, options)?
+        line.push("\n")
+        let sent = try { child.write_all(line)?; child.write_all(SCRIPT)?; true } catch { std.sys.IoError { .. } => false }
+        child.close_stdin()
+        if !sent { child.abort(); return 0 }
+        match std.hot.try_box_new<std.sys.IoChild>(move child) {
+            .Ok { value } => value
+            .Err { error } => { error.abort(); 0 }
+        }
+    } catch { std.sys.IoError { .. } => 0 }
+}
+
+const MORE: u8 = 0
+const WAIT: u8 = 1
+const ENDED: u8 = 2
+
+fn read_child(h: u64, mut into: std.bytes.Bytes) -> u8 {
+    let got = std.hot.try_with_box_mut<std.sys.IoChild, u8>(h, |mut c| {
+        try { if c.read_stdout_within(mut into, 0)? == 0 { ENDED } else { MORE } } catch {
+            std.sys.IoError { kind, .. } => if kind is .TimedOut { WAIT } else { ENDED }
+        }
+    })
+    got ?? ENDED
+}
+
+fn let_go(move child: std.sys.IoChild) needs { std.sys.Process } {
+    match move child.detach() {
+        .Ok { value: _ } => ()
+        .Err { error } => {
+            let std.sys.IoDetachError { child: left, error: _ } = move error
+            left.abort()
+        }
+    }
+}
+
+fn release_child(h: u64) needs { std.sys.Process } {
+    let taken = std.hot.try_box_into_inner<std.sys.IoChild>(h)
+    match move taken {
+        .None => ()
+        .Some(c) => let_go(move c)
+    }
+}
+
+pub fn run_script(mut s: setup.State, action: str) needs { std.sys.Process, setup.Win } {
+    run_guarded(mut s, action, CLR_KEY, CLR_NAMES)
+}
+
+/// `run_script` with the place of the .NET setting as a value, for the test.
+pub fn run_guarded(mut s: setup.State, action: str, sub: str, names: [str]) needs { std.sys.Process, setup.Win } {
+    s.pending.clear()
+    if clr_setting_at(sub, names) {
+        s.busy = false
+        s.screen = .Problem
+        s.problem = CLR_PROBLEM
+        return
+    }
+    s.quiet = 0
+    s.busy = true
+    s.child = start_child(s, action)
+    if s.child == 0 {
+        finish(mut s)
+        s.screen = .Problem
+        s.problem = "Windows PowerShell did not start, so nothing was done."
+    }
+}
+
+/// Where the running uninstaller goes: a new name outside its folder, on the same drive.
+pub fn retired_path(self_path: str, windows: str, n: u32) -> str {
+    let drive = self_path[0..2].clone()
+    let same = std.text.ascii_upper_str(drive) == std.text.ascii_upper_str(windows[0..2].clone())
+    let folder = if same { "$windows\\Temp" } else { drive }
+    "$folder\\wincare-removed-$n.tmp"
+}
+
+/// Moves the running uninstaller out of its folder (Windows allows that for a running exe) and
+/// removes the folder if it is then empty. Returns the new path of the exe, or "".
+pub fn move_aside(self_path: str, windows: str) -> str needs { setup.Win } {
+    let cut: u64 = 0
+    for i in 0..self_path.len() { if self_path.byte(i) == 92u8 { cut = i } }
+    if cut < 3 || windows.len() < 3 { return "" }
+    for n in 0u32..1000u32 {
+        let to = retired_path(self_path, windows, n)
+        if setup.Win.move_file(wide(self_path), .Some(wide(to)), 0u32) != 0 {
+            let _ = setup.Win.remove_directory(wide(self_path[0..cut].clone())) // only an empty one
+            return to
+        }
+    }
+    ""
+}
+
+/// After a removal: uninstall.exe and its folder go now, the moved file at the next start of
+/// Windows. Only that new name is deleted then, so a wincare installed again meanwhile is safe.
+fn retire(mut s: setup.State) needs { setup.Win } {
+    let sys = system_dir()
+    let self_path = own_path()
+    if sys.is_empty() || self_path.is_empty() { return }
+    let _ = setup.Win.current_directory(wide(sys)) // the folder cannot go while it is the current one
+    let moved = move_aside(self_path, windows_dir(sys))
+    if moved.is_empty() {
+        s.screen = .Problem
+        s.problem = "wincare was removed, but uninstall.exe could not be. Delete its folder yourself."
+        return
+    }
+    let _ = setup.Win.move_file(wide(moved), .None, 4u32) // 4: delete at the next start
+}
+
+/// Reads what the script has written so far.
+pub fn poll(mut s: setup.State) needs { std.sys.Process, setup.Win } {
+    if !s.busy { return }
+    let status = MORE
+    for _i in 0..64 {
+        status = read_child(s.child, mut s.pending)
+        if status != MORE { break }
+    }
+    s.quiet = if s.pending.len() > 0 { 0 } else { s.quiet + 1 }
+    take_lines(mut s)
+    // Letting go does not stop a script that still works.
+    if status == ENDED || s.pending.len() > 65536 || s.quiet >= MAX_QUIET {
+        release_child(s.child)
+        finish(mut s)
+        if s.uninstall && s.screen is .Removed { retire(mut s) }
+    }
+}
+
+/// Starts wincare through Explorer, which runs as the signed-in user, so UAC asks as usual.
+/// The path is the Start menu shortcut, which has no comma or other surprise for Explorer.
+pub fn open_app(link: str) -> bool needs { std.sys.Process, setup.Win } {
+    let sys = system_dir()
+    if sys.is_empty() || link.is_empty() { return false }
+    let cmd = std.sys.command("${windows_dir(sys)}\\explorer.exe")
+    std.sys.arg(mut cmd, link.clone())
+    let options = std.sys.SpawnOptions {
+        stdin: .Null, stdout: .Null, stderr: .Null, own_group: false, reset_sigpipe: true, detached: true,
+    }
+    try {
+        let_go(std.sys.spawn_io(cmd, options)?)
+        true
+    } catch { std.sys.IoError { .. } => false }
+}
